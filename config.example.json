@@ -1,0 +1,23 @@
+{
+  "listen": ":25565",
+  "backend": "mc.hypixel.net:25565",
+  "handshake_host": "mc.hypixel.net",
+  "preserve_suffix": false,
+  "backend_ips": [],
+  "dial_timeout": "5s",
+  "scan_interval": "2s",
+  "scan_timeout": "1s",
+  "buffer_kb": 128,
+  "keepalive": "500ms",
+  "nodelay": false,
+  "motd": "§aihproxy\n§7Hypixel-like header-rewriting proxy",
+  "version_name": "ihproxy",
+  "protocol": 47,
+  "fake_online": 5,
+  "fake_max_extra": 1,
+  "favicon": "",
+  "duplicate_kick": false,
+  "kick_message": "You are already connected to this proxy.",
+  "debug": false,
+  "log_connections": true
+}

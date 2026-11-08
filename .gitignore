@@ -1,0 +1,11 @@
+# build artifacts
+/ihproxy
+/ihproxy.exe
+*.exe
+*.test
+*.out
+
+# local configuration (may contain private backend addresses)
+/config.json
+/config.local.json
+*.log
