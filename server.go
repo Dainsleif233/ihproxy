@@ -329,14 +329,9 @@ func (s *Server) proxy(client net.Conn, loginBody []byte, protocolVersion int32,
 		s.disconnect(client, "Failed to create handshake packet")
 		return
 	}
-	if err := writePacket(upstream, handshake); err != nil {
-		s.logf("send handshake: %v", err)
-		s.disconnect(client, "Failed to send handshake to server")
-		return
-	}
-	if err := writePacket(upstream, loginBody); err != nil {
-		s.logf("send login start: %v", err)
-		s.disconnect(client, "Failed to send login packet to server")
+	if err := writePacketPair(upstream, handshake, loginBody); err != nil {
+		s.logf("send handshake and login start: %v", err)
+		s.disconnect(client, "Failed to send login packets to server")
 		return
 	}
 

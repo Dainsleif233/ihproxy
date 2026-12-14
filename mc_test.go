@@ -64,6 +64,32 @@ func TestFramingRejectsShortWrite(t *testing.T) {
 	}
 }
 
+func TestWritePacketPairPreservesFrameBoundaries(t *testing.T) {
+	first := []byte{packetIDHandshake, 0x01, 0x02, 0x03}
+	second := []byte{packetIDLoginStart, 0x04, 0x05, 0x06, 0x07}
+	var got bytes.Buffer
+	if err := writePacketPair(&got, first, second); err != nil {
+		t.Fatal(err)
+	}
+	firstGot, err := readPacket(&got)
+	if err != nil {
+		t.Fatalf("read first frame: %v", err)
+	}
+	secondGot, err := readPacket(&got)
+	if err != nil {
+		t.Fatalf("read second frame: %v", err)
+	}
+	if !bytes.Equal(firstGot, first) || !bytes.Equal(secondGot, second) || got.Len() != 0 {
+		t.Fatalf("frame stream changed: first=%x second=%x remaining=%d", firstGot, secondGot, got.Len())
+	}
+}
+
+func TestWritePacketPairRejectsShortWrite(t *testing.T) {
+	if err := writePacketPair(shortWriter{}, []byte{0, 1}, []byte{0, 2}); !errors.Is(err, io.ErrShortWrite) {
+		t.Fatalf("short write lost: %v", err)
+	}
+}
+
 func TestMalformedProtocolFields(t *testing.T) {
 	if _, err := readString(bytes.NewReader([]byte{1, 0xff})); err == nil {
 		t.Fatal("invalid UTF-8 accepted")

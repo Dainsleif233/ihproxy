@@ -10,6 +10,51 @@ import (
 
 // BenchmarkRelay compares only local small-packet round trips through relay.
 // Run on the intended deployment OS: loopback cannot model Internet latency.
+
+// BenchmarkLoginFrameWrite compares sequential framing with a vector submission
+// over loopback TCP. Run on the deployment OS to observe platform-specific writes.
+func BenchmarkLoginFrameWrite(b *testing.B) {
+	handshake := []byte{packetIDHandshake, 0x01, 0x02}
+	loginStart := []byte{packetIDLoginStart, 0x03, 0x04}
+	for _, batched := range []bool{false, true} {
+		name := "sequential"
+		if batched {
+			name = "vector"
+		}
+		b.Run(name, func(b *testing.B) {
+			writer, reader := tcpPair(b)
+			if err := writer.SetNoDelay(true); err != nil {
+				b.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() { _, err := io.Copy(io.Discard, reader); done <- err }()
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				var err error
+				if batched {
+					err = writePacketPair(writer, handshake, loginStart)
+				} else {
+					err = writePacket(writer, handshake)
+					if err == nil {
+						err = writePacket(writer, loginStart)
+					}
+				}
+				if err != nil {
+					b.Fatal(err)
+				}
+			}
+			b.StopTimer()
+			_ = writer.CloseWrite()
+			if err := <-done; err != nil {
+				b.Fatal(err)
+			}
+			_ = writer.Close()
+			_ = reader.Close()
+		})
+	}
+}
+
 func BenchmarkRelay(b *testing.B) {
 	for _, buffer := range []int{0, 128} {
 		for _, noDelay := range []bool{false, true} {

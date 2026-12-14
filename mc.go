@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"unicode/utf8"
 )
 
@@ -61,19 +62,22 @@ func readVarInt(r io.Reader) (int32, error) {
 
 func writeVarInt(w io.Writer, v int32) error {
 	var buf [5]byte
+	n := putVarInt(buf[:], v)
+	return writeFull(w, buf[:n])
+}
+
+func putVarInt(buf []byte, v int32) int {
 	uv := uint32(v)
 	n := 0
 	for {
 		if uv&^0x7F == 0 {
 			buf[n] = byte(uv)
-			n++
-			break
+			return n + 1
 		}
 		buf[n] = byte(uv&0x7F | 0x80)
 		uv >>= 7
 		n++
 	}
-	return writeFull(w, buf[:n])
 }
 
 // readPacket returns the packet body (packet id + payload), without the
@@ -109,6 +113,27 @@ func writePacket(w io.Writer, body []byte) error {
 		return err
 	}
 	return writeFull(w, body)
+}
+
+// writePacketPair batches two complete protocol frames while preserving their
+// independent length prefixes and opaque bodies.
+func writePacketPair(w io.Writer, first, second []byte) error {
+	if len(first) == 0 || len(first) > maxPacketLength || len(second) == 0 || len(second) > maxPacketLength {
+		return errPacketTooLarge
+	}
+	var firstPrefix, secondPrefix [5]byte
+	firstPrefixLen := putVarInt(firstPrefix[:], int32(len(first)))
+	secondPrefixLen := putVarInt(secondPrefix[:], int32(len(second)))
+	buffers := net.Buffers{firstPrefix[:firstPrefixLen], first, secondPrefix[:secondPrefixLen], second}
+	expected := int64(firstPrefixLen + len(first) + secondPrefixLen + len(second))
+	written, err := buffers.WriteTo(w)
+	if err != nil {
+		return err
+	}
+	if written != expected {
+		return io.ErrShortWrite
+	}
+	return nil
 }
 
 func writeFull(w io.Writer, p []byte) error {
