@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"unicode/utf8"
 )
 
 // Minecraft Java Edition protocol primitives, reimplemented from the
@@ -21,6 +22,9 @@ const (
 	packetIDDisconnect  = 0x00
 	maxPacketLength     = 1 << 21 // 2 MiB, generous but bounded
 	maxHandshakeAddrLen = 255
+	maxHandshakeLength  = 32767 + 16 // includes optional trusted forwarding suffix
+	maxLoginStartLength = 1024
+	maxStatusLength     = 9 // packet id + int64 ping
 	stateStatus         = 1
 	stateLogin          = 2
 )
@@ -44,6 +48,9 @@ func readVarInt(r io.Reader) (int32, error) {
 			return 0, err
 		}
 		b := buf[0]
+		if numRead == 4 && b > 0x0f {
+			return 0, errVarIntTooLong
+		}
 		value |= uint32(b&0x7F) << (7 * numRead)
 		numRead++
 		if b&0x80 == 0 {
@@ -66,18 +73,21 @@ func writeVarInt(w io.Writer, v int32) error {
 		uv >>= 7
 		n++
 	}
-	_, err := w.Write(buf[:n])
-	return err
+	return writeFull(w, buf[:n])
 }
 
 // readPacket returns the packet body (packet id + payload), without the
 // outer length prefix.
 func readPacket(r io.Reader) ([]byte, error) {
+	return readPacketLimit(r, maxPacketLength)
+}
+
+func readPacketLimit(r io.Reader, limit int32) ([]byte, error) {
 	length, err := readVarInt(r)
 	if err != nil {
 		return nil, err
 	}
-	if length < 0 || length > maxPacketLength {
+	if length < 0 || length > limit {
 		return nil, errPacketTooLarge
 	}
 	if length == 0 {
@@ -92,10 +102,20 @@ func readPacket(r io.Reader) ([]byte, error) {
 
 // writePacket frames body with its length prefix.
 func writePacket(w io.Writer, body []byte) error {
+	if len(body) == 0 || len(body) > maxPacketLength {
+		return errPacketTooLarge
+	}
 	if err := writeVarInt(w, int32(len(body))); err != nil {
 		return err
 	}
-	_, err := w.Write(body)
+	return writeFull(w, body)
+}
+
+func writeFull(w io.Writer, p []byte) error {
+	n, err := w.Write(p)
+	if err == nil && n != len(p) {
+		err = io.ErrShortWrite
+	}
 	return err
 }
 
@@ -112,6 +132,9 @@ func readString(r io.Reader) (string, error) {
 	if _, err := io.ReadFull(r, buf); err != nil {
 		return "", err
 	}
+	if !utf8.Valid(buf) {
+		return "", fmt.Errorf("invalid UTF-8 string")
+	}
 	return string(buf), nil
 }
 
@@ -122,8 +145,7 @@ func writeString(w io.Writer, s string) error {
 	if err := writeVarInt(w, int32(len(s))); err != nil {
 		return err
 	}
-	_, err := io.WriteString(w, s)
-	return err
+	return writeFull(w, []byte(s))
 }
 
 type handshakeInfo struct {
@@ -161,12 +183,15 @@ func parseHandshake(body []byte) (*handshakeInfo, error) {
 	if info.NextState, err = readVarInt(r); err != nil {
 		return nil, err
 	}
+	if r.Len() != 0 {
+		return nil, fmt.Errorf("trailing handshake data")
+	}
 	return info, nil
 }
 
 // buildHandshake creates a handshake packet body, overwriting the host the
 // client asked for with the configured one. This is the "HeaderMod" trick:
-// the backend validates the hostname inside the packet, not the TCP target.
+// backend virtual-host routing can use the hostname inside this packet.
 func buildHandshake(protocolVersion int32, host string, port uint16, nextState int32) ([]byte, error) {
 	var buf bytes.Buffer
 	_ = writeVarInt(&buf, packetIDHandshake)
@@ -191,7 +216,19 @@ func loginStartUsername(body []byte) (string, error) {
 	if id != packetIDLoginStart {
 		return "", fmt.Errorf("unexpected login packet id %#x", id)
 	}
-	return readString(r)
+	name, err := readString(r)
+	if err != nil {
+		return "", err
+	}
+	if len(name) == 0 || len(name) > 16 {
+		return "", fmt.Errorf("invalid username length")
+	}
+	for _, c := range []byte(name) {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_') {
+			return "", fmt.Errorf("invalid username")
+		}
+	}
+	return name, nil
 }
 
 // buildDisconnectPacket builds a login-state disconnect with a plain chat

@@ -1,119 +1,138 @@
-# ihproxy — 仿 Hypixel 的 L4–L5 Minecraft 代理
+# ihproxy
 
-这是一个对 `ih-accel`（`iha` v3 / `hyp` v2）行为的净室重实现，并做了通用化：
-可以代理**任意**“在握手包里校验域名、而不是校验 TCP 目标”的 Minecraft 服务器。
+ihproxy 是 [ih-accel](https://github.com/huzpsb/ih-accel) 的 Go 语言开源实现，为 Minecraft Java Edition 提供握手主机名改写、本地服务器列表状态响应和登录连接 TCP 透传。它适用于需要让后端按握手主机名路由的部署。
 
-`ih-accel` 是闭源 Go 程序（strip + UPX）。我解包了两个 release，从 `.gopclntab`
-恢复了 Go 符号表，并反汇编了代理路径。本仓库用纯标准库复现其行为，不写死任何服务器。
+## 工作方式
 
-## 为什么普通反向代理不行
+- 代理在本地读取并解析客户端握手。状态查询和 Ping 由本地应答，不会转发到后端。
+- 登录连接按配置拨号后端，并重建握手：保留客户端协议号，写入配置的 `handshake_host` 与后端端口，然后转发客户端的 Login Start 包。随后等待并转发后端首次响应数据（单次 `Read` 最多读取 32 KiB），不解析该响应，并清除设置阶段的 deadline。
+- Login Start 之后，代理不解密或解释游戏协议内容；双方连接之间以不透明字节流双向透传。连接建立后没有常规游戏流量的空闲超时。
+- 本地状态应答中的 online 是当前已进入透传阶段的连接数，再加上 `fake_online`；它不是 Mojang 认证结果，也不是游戏服务器的在线人数查询。
+- Login Start 中的用户名仅用于校验和可选日志，仅允许字母、数字和下划线，长度为 1–16。实际认证、同名登录处理和游戏会话均由后端负责。
 
-Minecraft Java 的握手包内部带有 `ServerAddress` 和 `ServerPort` 字段。一些大型网络
-（最典型的是 Hypixel）在登录时会校验这个字段是否为自己的域名，因此 Nginx
-`stream {}` 或按 SNI 转发的方案即使 TCP 连到了正确机器也会被拒绝。
+协议解析有明确上限：普通握手主机名最多 255 个字符；握手包体最多 32,783 字节（包含可信转发后缀）；Login Start 包体最多 1,024 字节；状态请求或 Ping 包体最多 9 字节，均不含外层长度前缀。状态应答 JSON 的总长度上限为 32,767 字节，配置会在启动时校验。超出限制或格式不合法的连接会被关闭。
 
-ih-accel 白皮书称之为 HeaderMod，从二进制还原出来的做法是：
+## 构建与运行
 
-1. 接受客户端连接，在本地解析握手包；
-2. 直接拨号后端（可选按 IP 直连，绕过 DNS/anycast）；
-3. 用配置好的 `ServerAddress` / `ServerPort` 重放握手包；
-4. 原样转发 Login Start 包，然后双向拼接两个 socket；
-5. `status` / `ping` 在本地应答，从而自定义服务器列表里的 MOTD。
+需要 Go 1.22 或更高版本。TOML 配置由 [go-toml/v2](https://github.com/pelletier/go-toml) v2.4.3 解析。
 
-## 与原版二进制的对照
-
-| 项目 | ih-accel v3 (`iha`) | 本代理 |
-|---|---|---|
-| 监听 | 写死 `tcp :25565` | `listen` |
-| 后端 | 写死单个 IP `172.65.197.160:25565` | `backend` / `backend_ips` |
-| 握手域名 | 写死 `mc.hypixel.net:25565`，nextState 2 | `handshake_host` + 后端端口 |
-| 客户端地址/端口 | 解析后**丢弃** | 相同，可选保留 BungeeCord 后缀 |
-| 状态查询 | 本地应答，不连后端 | 相同 |
-| 状态版本 | 名称 `iH_Accel`、协议 `47`、在线 = 计数+5、上限 = 计数+6 | `version_name`、`protocol`、`fake_online`、`fake_max_extra` |
-| 图标 | 内嵌 9701 字节 64×64 PNG | `favicon` 文件路径 |
-| Ping | 本地回显 int64 负载 | 相同 |
-| 登录 | Login Start 整包逐字节转发 | 相同 |
-| 重复登录 | 用户名集合 + 521 字节中文公告踢出 | `duplicate_kick` + `kick_message` |
-| Socket 调优 | SO_RCVBUF/SO_SNDBUF = 128 KiB、keepalive 500 ms、`TCP_NODELAY=false`（开启 Nagle） | `buffer_kb`、`keepalive`、`nodelay` |
-| 拷贝缓冲 | 客户端→服务端 1 KiB，服务端→客户端 4 KiB | 相同 |
-| IP 选择 | v3 固定 IP；v2 (`hyp`) 在 20 个 Cloudflare anycast IP 间轮询，每 2 s 探测，自适应超时：快样本 `(3t+rtt)/4`，慢样本 `(39t+rtt)/40` | `backend_ips`、`scan_interval`、`scan_timeout` |
-
-白皮书还宣传了 ANaggle 合包、MCQoS、NeverSleep，但在实际发布的两个二进制里，
-这些只体现为上面的 socket 参数与拷贝缓冲区，代码中并不存在自适应合包或按场景
-调节 QoS 的逻辑。
-
-## 使用
-
-```bash
-cd Projects/ihproxy
+```sh
 go build -o ihproxy .
-
-# 代理一个 Hypixel 类网络（单后端）
-./ihproxy -listen :25565 -backend mc.hypixel.net:25565 -host mc.hypixel.net
-
-# 代理任意其他会校验握手域名的服务器
-./ihproxy -listen :25565 -backend 203.0.113.10:25565 -host play.example.com
-
-# 使用完整配置
-cp config.example.json config.json
-./ihproxy -config config.json
+cp config.example.toml config.toml
+./ihproxy -config config.toml
 ```
 
-命令行参数（`-listen`、`-backend`、`-host`、`-motd`、`-debug`）会覆盖配置文件；
-`-version` 打印版本信息。
+程序不会自动搜索或读取配置文件；需要通过 `-config` 显式指定路径。配置文件和图标的相对路径均以进程当前工作目录为基准。启动前可运行 `./ihproxy -config config.toml -check-config` 检查配置和图标；该命令不会监听端口或探测后端，也不验证 DNS、端口占用或后端可达性。
 
-### 使用 IP 池（EveryCast 式）
+也可以用命令行覆盖常用项：
 
-```json
-{
-  "backend": "mc.hypixel.net:25565",
-  "handshake_host": "mc.hypixel.net",
-  "backend_ips": ["172.65.196.232", "172.65.238.120", "172.65.211.101"],
-  "scan_interval": "2s"
-}
+```sh
+./ihproxy -listen :25565 -backend play.example.net:25565 -host play.example.net
 ```
 
-代理每个间隔探测一个 IP，把最近一次可连通的 IP 作为拨号目标，并按 `hyp` v2 的
-公式自适应调整探测预算。`backend_ips` 留空则正常按 DNS 拨号 `backend`。
+可用参数：
 
-### BungeeCord / Forge 转发数据
+| 参数 | 作用 |
+|---|---|
+| `-config` | 读取指定 TOML 文件；不指定时使用内建默认值 |
+| `-listen` | 覆盖监听地址 |
+| `-backend` | 覆盖后端 `host:port` |
+| `-host` | 覆盖写入后端握手的主机名 |
+| `-motd` | 覆盖服务器列表 MOTD |
+| `-debug` | 启用调试日志 |
+| `-version` | 打印版本信息并退出 |
+| `-check-config` | 校验指定配置后退出，不启动监听 |
 
-客户端请求的地址字段可能包含 NUL 分隔的转发信息
-（`host\0ip\0uuid\0properties`）。设置 `"preserve_suffix": true` 后，代理会保留
-第一个 NUL 之后的全部内容，并在前面拼接配置的 `handshake_host`，这正是下游
-BungeeCord 期望的格式。
+配置文件提供完整选项；命令行只覆盖上表所列字段。布尔型 `-debug` 仅能从默认的 false 打开。
 
-## 配置项
+## 配置
 
-| 键 | 默认值 | 含义 |
-|---|---|---|
-| `listen` | `:25565` | 本地监听地址 |
-| `backend` | `mc.hypixel.net:25565` | 真实后端 `host:port` |
-| `handshake_host` | 取 `backend` 的 host | 写入握手包的域名 |
-| `preserve_suffix` | `false` | 保留客户端地址的 NUL 后缀 |
-| `backend_ips` | `[]` | 可选 IP 池，拨号时优先于 DNS |
-| `dial_timeout` | `5s` | 连接后端超时 |
-| `scan_interval` | `2s` | IP 池探测间隔 |
-| `scan_timeout` | `1s` | 初始探测预算（之后自适应） |
-| `buffer_kb` | `128` | SO_RCVBUF / SO_SNDBUF |
-| `keepalive` | `500ms` | TCP keepalive 周期 |
-| `nodelay` | `false` | `false` 表示保持 Nagle 开启，与原版一致 |
-| `motd` | — | 服务器列表文本，支持 `§` 颜色码和 `\n` 换行 |
-| `version_name` | `ihproxy` | 列表中显示的版本名 |
-| `protocol` | `47` | 状态应答中的协议号（与原版一样是伪装的） |
-| `fake_online` | `5` | 在真实连接数上增加的在线人数 |
-| `fake_max_extra` | `1` | 上限 = 在线人数 + 该值 |
-| `favicon` | `""` | PNG 路径（64×64），以 data URI 形式下发 |
-| `duplicate_kick` | `false` | 拒绝同名用户的第二次登录 |
-| `kick_message` | — | 重复登录时的踢出原因 |
-| `debug` | `false` | 输出详细的单连接日志 |
-| `log_connections` | `false` | 记录每个被转发的用户名 |
+从 [config.example.toml](config.example.toml) 复制并编辑。配置为平铺的 snake_case TOML；旧 JSON 配置不再支持。未知键会导致读取失败，避免拼错配置时静默使用默认值。`duplicate_kick` 与 `kick_message` 不再是代理配置项：身份认证与同名登录行为交由后端处理。
 
-## 测试
+```toml
+listen = ":25565"
+backend = "mc.hypixel.net:25565"
+handshake_host = "mc.hypixel.net"
+preserve_suffix = false
+trusted_proxies = []
+backend_ips = []
 
-```bash
+dial_timeout = "5s"
+handshake_timeout = "5s"
+status_timeout = "5s"
+login_timeout = "10s"
+drain_timeout = "5s"
+scan_interval = "2s"
+scan_timeout = "1s"
+
+buffer_kb = 128
+keepalive = "500ms"
+nodelay = false
+
+motd = "§aihproxy\n§7Hypixel-like header-rewriting proxy"
+version_name = "ihproxy"
+protocol = 47
+fake_online = 5
+fake_max_extra = 1
+favicon = ""
+
+debug = false
+log_connections = false
+```
+
+### 连接与转发
+
+| 键 | 默认值 | 说明 |
+|---|---:|---|
+| `listen` | `":25565"` | TCP 监听地址。 |
+| `backend` | `mc.hypixel.net:25565` | 后端 `host:port`；端口必须非零。未设置 `handshake_host` 时，握手主机名取这里的 host。 |
+| `handshake_host` | 后端 host | 登录握手写入的主机名。最多 255 个字符、1,020 个 UTF-8 字节，且不能含 NUL。 |
+| `preserve_suffix` | `false` | 是否把客户端握手主机名第一个 NUL 及其后的转发后缀接到 `handshake_host` 后。 |
+| `trusted_proxies` | `[]` | 允许提交 NUL 转发后缀的 TCP 对端 IP/CIDR。启用 `preserve_suffix` 时必须非空；仅按直连 TCP 对端地址匹配。 |
+| `backend_ips` | `[]` | 可选后端 IP 字面量池；非空时拨号到池中最近一次探测成功的地址，并沿用 `backend` 的端口。留空则拨号 `backend`。 |
+
+NUL 后缀可能承载 BungeeCord 或 Forge 转发身份数据。仅在代理前方确实有受信任的代理层时才启用：把该层连接到 ihproxy 时实际使用的源 IP 或网段写入 `trusted_proxies`。未经信任的 NUL 握手会被拒绝。Forge 兼容同样受此信任校验约束；不要为了兼容而把不受信任的公网范围加入列表。
+
+### 超时
+
+所有超时均使用 Go duration 格式，例如 `250ms`、`5s`。
+
+| 键 | 默认值 | 作用 |
+|---|---:|---|
+| `handshake_timeout` | `5s` | 读取客户端握手的总时限。 |
+| `status_timeout` | `5s` | 状态请求及 Ping 应答阶段的总时限。 |
+| `login_timeout` | `10s` | 登录建立阶段总预算：读取 Login Start、拨号及等待并转发后端首次响应数据共用此预算。收到数据后进入不透明透传阶段并清除 deadline；这不表示等待完整协议包或认证完成。 |
+| `dial_timeout` | `5s` | 后端拨号的单独上限；实际拨号时限不会超过 `login_timeout` 剩余预算。 |
+| `drain_timeout` | `5s` | 任一方向 EOF 并半关闭写端后，等待另一方向完成排空的上限。 |
+
+### IP 池
+
+填写 `backend_ips` 后，代理按列表轮询执行 TCP 连通性探测，使用最近一次成功探测的 IP 作为新连接拨号目标；探测预算会根据成功样本自适应调整。`scan_interval`（默认 `2s`）控制探测间隔，`scan_timeout`（默认 `1s`）是初始探测预算。该机制不对连接失败执行逐地址重试，也不保证所选地址延迟最低、后端可用性或绕过 Anycast；IP 池故障时请由部署方处理。
+
+### Socket 与状态应答
+
+| 键 | 默认值 | 说明 |
+|---|---:|---|
+| `buffer_kb` | `128` | 尝试设置每条 TCP 连接的读写 socket 缓冲区大小，单位 KiB，范围为 0–2,097,151。设为 `0` 使用系统默认值。系统拒绝 socket 参数时记录日志，不因此拒绝连接。 |
+| `keepalive` | `500ms` | TCP keepalive 周期；设为字符串 `"0"` 禁用。实际粒度受操作系统限制，例如 Linux 会将不足一秒的值向上取整。 |
+| `nodelay` | `false` | TCP_NODELAY 设置；默认 false，即保持 Nagle 算法开启。设置失败只记日志。 |
+| `motd` | 内建文本 | 状态响应中的服务器列表描述；可用 `§` 颜色码及 `\n` 换行。 |
+| `version_name` | `ihproxy` | 状态响应显示的版本名称。 |
+| `protocol` | `47` | 状态响应中的协议号。它只是列表状态字段，不会改变握手中保留的客户端协议号。 |
+| `fake_online` | `5` | 加到当前透传连接数上的状态在线人数偏移。 |
+| `fake_max_extra` | `1` | 状态响应最大人数 = 响应在线人数 + 此值。 |
+| `favicon` | `""` | 可选 PNG 文件路径；文件最多 20 KiB，必须为可完整解码的 64×64 PNG，作为 data URI 发送。 |
+| `debug` | `false` | 输出握手、登录与连接处理的详细日志。 |
+| `log_connections` | `false` | 记录被转发的用户名和后端目标。请按部署环境评估日志的隐私与保留策略。 |
+
+MOTD 状态应答由代理本地生成；不会查询后端状态或认证服务。状态响应 JSON 总长需不超过 32,767 字节，程序启动时会为在线人数的位数增长预留空间后验证。`protocol`、在线人数和图标只影响客户端列表显示。
+
+## 验证
+
+```sh
 go test -race ./...
+go vet ./...
+go test -run '^$' -bench BenchmarkRelay -benchmem
 ```
 
-测试会启动一个模拟后端，覆盖：握手域名/端口重写、Login Start 原样转发、状态 JSON
-（MOTD/版本/在线数）、ping 回显、BungeeCord 后缀保留、在线计数与重复登录踢出。
+`BenchmarkRelay` 在本机回环 TCP 上测量 32 字节往返，分别比较 `buffer_kb=0/128` 与 `nodelay=false/true` 的四种组合。基准报告 `ns/op` 与 `allocs/op`；计时器精度允许时也报告 p50、p95、p99。运行结果只反映该回环测试条件，可用于对比配置，不代表公网链路或真实游戏负载的表现。

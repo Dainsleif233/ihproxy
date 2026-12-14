@@ -6,6 +6,8 @@
 *.out
 
 # local configuration (may contain private backend addresses)
+/config.toml
+/config.local.toml
 /config.json
 /config.local.json
 *.log

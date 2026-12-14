@@ -1,0 +1,36 @@
+# 此示例不会被程序自动读取；启动时需要显式传入 -config config.toml。
+# 将本文件复制为 config.toml 后按需修改。
+
+listen = ":25565"
+backend = "mc.hypixel.net:25565"
+handshake_host = "mc.hypixel.net"
+preserve_suffix = false
+# 仅当来源地址匹配 trusted_proxies 时，才允许保留身份转发后缀。
+trusted_proxies = []
+# 后端 IP 池保持现有扫描配置及行为；留空时由 backend 解析。
+backend_ips = []
+
+dial_timeout = "5s"
+handshake_timeout = "5s"
+status_timeout = "5s"
+login_timeout = "10s"
+drain_timeout = "5s"
+scan_interval = "2s"
+scan_timeout = "1s"
+
+# 128KB 默认；设为 0 使用系统默认 socket 缓冲区。
+buffer_kb = 128
+# 字符串 "0" 禁用 TCP keepalive。
+keepalive = "500ms"
+# 默认 false，保持 TCP Nagle 算法开启。
+nodelay = false
+
+motd = "§aihproxy\n§7Hypixel-like header-rewriting proxy"
+version_name = "ihproxy"
+protocol = 47
+fake_online = 5
+fake_max_extra = 1
+# 可选 64×64 PNG 路径，不超过 20 KiB，相对于进程工作目录。
+favicon = ""
+debug = false
+log_connections = false

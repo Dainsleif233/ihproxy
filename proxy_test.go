@@ -47,7 +47,10 @@ func testConfig(backend string) *Config {
 	cfg.Listen = "127.0.0.1:0"
 	cfg.Backend = backend
 	cfg.HandshakeHost = "forced.example.net"
-	cfg.KickMessage = "already here"
+	cfg.HandshakeTimeout = "100ms"
+	cfg.StatusTimeout = "100ms"
+	cfg.LoginTimeout = "300ms"
+	cfg.DrainTimeout = "100ms"
 	return cfg
 }
 
@@ -188,6 +191,7 @@ func TestPreserveBungeeSuffix(t *testing.T) {
 	defer m.ln.Close()
 	cfg := testConfig(m.ln.Addr().String())
 	cfg.PreserveSuffix = true
+	cfg.TrustedProxies = []string{"127.0.0.1/32"}
 	ln, _ := startProxy(t, cfg)
 	defer ln.Close()
 
@@ -275,11 +279,10 @@ func TestStatusAndPing(t *testing.T) {
 	}
 }
 
-func TestOnlineCountAndDuplicateKick(t *testing.T) {
+func TestSameUsernameForwardedAndConnectionsReleased(t *testing.T) {
 	m := startMockBackend(t)
 	defer m.ln.Close()
 	cfg := testConfig(m.ln.Addr().String())
-	cfg.DuplicateKick = true
 	ln, srv := startProxy(t, cfg)
 	defer ln.Close()
 
@@ -300,6 +303,7 @@ func TestOnlineCountAndDuplicateKick(t *testing.T) {
 	first := loginAs("Steve")
 	defer first.Close()
 	m.next(t)
+	readClientPacket(t, first)
 
 	if got := srv.online.Load(); got != 1 {
 		t.Fatalf("online = %d, want 1", got)
@@ -307,12 +311,35 @@ func TestOnlineCountAndDuplicateKick(t *testing.T) {
 
 	second := loginAs("Steve")
 	defer second.Close()
-	id, rest := readClientPacket(t, second)
-	if id != packetIDDisconnect {
-		t.Fatalf("duplicate login packet id = %#x, want disconnect", id)
+	readClientPacket(t, second)
+	m.next(t)
+	if got := srv.online.Load(); got != 2 {
+		t.Fatalf("online = %d, want 2", got)
 	}
-	reason, err := readString(bytes.NewReader(rest))
-	if err != nil || !bytes.Contains([]byte(reason), []byte("already here")) {
-		t.Fatalf("kick reason = %q err=%v", reason, err)
+	_ = first.Close()
+	_ = second.Close()
+	until := time.Now().Add(time.Second)
+	for srv.online.Load() != 0 && time.Now().Before(until) {
+		time.Sleep(time.Millisecond)
+	}
+	if got := srv.online.Load(); got != 0 {
+		t.Fatalf("online after close = %d", got)
+	}
+}
+
+func TestHandshakeDeadlineClosesSilentConnection(t *testing.T) {
+	ln, _ := startProxy(t, testConfig("127.0.0.1:1"))
+	defer ln.Close()
+	conn, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	var b [1]byte
+	if _, err := conn.Read(b[:]); err != io.EOF {
+		t.Fatalf("silent handshake should be closed, read error = %v", err)
 	}
 }

@@ -4,20 +4,24 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"image/png"
 	"io"
 	"log"
 	"net"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 )
 
 // Server implements the same tunnel shape as ih-accel:
 //
-//  1. termiante the client handshake locally (read protocol version + state),
+//  1. terminate the client handshake locally (read protocol version + state),
 //  2. answer status/ping locally so the MOTD can be replaced,
 //  3. for login, dial the backend and replay the handshake with a rewritten
 //     host field, then splice the sockets byte-for-byte.
@@ -27,30 +31,44 @@ type Server struct {
 
 	online atomic.Int64
 
-	mu    sync.Mutex
-	users map[string]struct{}
-
 	ipMu      sync.RWMutex
 	currentIP string
 	scanRTT   atomic.Int64 // adaptive probe budget, nanoseconds
 }
 
 func newServer(cfg *Config) (*Server, error) {
-	s := &Server{
-		cfg:   cfg,
-		users: make(map[string]struct{}),
-	}
+	s := &Server{cfg: cfg}
 	if cfg.Favicon != "" {
-		png, err := os.ReadFile(cfg.Favicon)
+		file, err := os.Open(cfg.Favicon)
 		if err != nil {
 			return nil, fmt.Errorf("favicon: %w", err)
 		}
-		s.favicon = "data:image/png;base64," + base64.StdEncoding.EncodeToString(png)
+		defer file.Close()
+		data, err := io.ReadAll(io.LimitReader(file, 20*1024+1))
+		if err != nil {
+			return nil, fmt.Errorf("favicon: %w", err)
+		}
+		if len(data) > 20*1024 {
+			return nil, fmt.Errorf("favicon must not exceed 20 KiB")
+		}
+		image, err := png.DecodeConfig(bytes.NewReader(data))
+		if err != nil || image.Width != 64 || image.Height != 64 {
+			return nil, fmt.Errorf("favicon must be a 64x64 PNG")
+		}
+		if _, err := png.Decode(bytes.NewReader(data)); err != nil {
+			return nil, fmt.Errorf("favicon: %w", err)
+		}
+		s.favicon = "data:image/png;base64," + base64.StdEncoding.EncodeToString(data)
 	}
 	if len(cfg.BackendIPs) > 0 {
 		s.currentIP = cfg.BackendIPs[0]
 	}
 	s.scanRTT.Store(int64(cfg.scanTimeout))
+	// Reserve the full decimal width of both changing player counts.
+	maxCount := int(^uint(0) >> 1)
+	if err := s.sendStatusCounts(io.Discard, maxCount, maxCount); err != nil {
+		return nil, fmt.Errorf("status configuration: %w", err)
+	}
 	return s, nil
 }
 
@@ -79,38 +97,36 @@ func (s *Server) serveListener(ln net.Listener) error {
 	}
 }
 
-// optimizeTCP applies the socket tuning observed in ih-accel's OptimTcp.
-func (s *Server) optimizeTCP(conn net.Conn) error {
+// optimizeTCP applies optional tuning without making socket options a prerequisite.
+func (s *Server) optimizeTCP(conn net.Conn) {
 	tcp, ok := conn.(*net.TCPConn)
 	if !ok {
-		return fmt.Errorf("not a TCP connection")
+		return
 	}
-	buf := s.cfg.BufferKB * 1024
-	if err := tcp.SetReadBuffer(buf); err != nil {
-		return err
+	apply := func(option string, err error) {
+		if err != nil {
+			log.Printf("socket %s %s: %v", conn.RemoteAddr(), option, err)
+		}
 	}
-	if err := tcp.SetWriteBuffer(buf); err != nil {
-		return err
+	if s.cfg.BufferKB > 0 {
+		apply("read buffer", tcp.SetReadBuffer(s.cfg.BufferKB*1024))
+		apply("write buffer", tcp.SetWriteBuffer(s.cfg.BufferKB*1024))
 	}
-	if err := tcp.SetKeepAlive(true); err != nil {
-		return err
+	apply("keepalive", tcp.SetKeepAlive(s.cfg.keepAlive > 0))
+	if s.cfg.keepAlive > 0 {
+		apply("keepalive period", tcp.SetKeepAlivePeriod(s.cfg.keepAlive))
 	}
-	if err := tcp.SetKeepAlivePeriod(s.cfg.keepAlive); err != nil {
-		return err
-	}
-	return tcp.SetNoDelay(s.cfg.NoDelay)
+	apply("nodelay", tcp.SetNoDelay(s.cfg.NoDelay))
 }
 
 func (s *Server) handleConn(client net.Conn) {
 	defer client.Close()
 
-	if err := s.optimizeTCP(client); err != nil {
-		s.logf("optimize client: %v", err)
-		s.disconnect(client, "Failed to optimize connection")
+	s.optimizeTCP(client)
+	if err := client.SetDeadline(time.Now().Add(s.cfg.handshakeTimeout)); err != nil {
 		return
 	}
-
-	body, err := readPacket(client)
+	body, err := readPacketLimit(client, maxHandshakeLength)
 	if err != nil {
 		s.logf("read handshake: %v", err)
 		return
@@ -118,6 +134,19 @@ func (s *Server) handleConn(client net.Conn) {
 	hs, err := parseHandshake(body)
 	if err != nil {
 		s.logf("parse handshake: %v", err)
+		return
+	}
+
+	// Only trusted upstream proxies may supply extended handshake metadata.
+	if i := strings.IndexByte(hs.ServerAddress, 0); i >= 0 {
+		if !s.cfg.PreserveSuffix || !s.cfg.trustedProxy(client.RemoteAddr()) {
+			s.logf("untrusted handshake suffix from %s", client.RemoteAddr())
+			return
+		}
+		if utf8.RuneCountInString(hs.ServerAddress[:i]) > maxHandshakeAddrLen {
+			return
+		}
+	} else if utf8.RuneCountInString(hs.ServerAddress) > maxHandshakeAddrLen {
 		return
 	}
 
@@ -132,8 +161,12 @@ func (s *Server) handleConn(client net.Conn) {
 }
 
 func (s *Server) handleStatus(client net.Conn) {
+	if err := client.SetDeadline(time.Now().Add(s.cfg.statusTimeout)); err != nil {
+		return
+	}
+	requested := false
 	for {
-		body, err := readPacket(client)
+		body, err := readPacketLimit(client, maxStatusLength)
 		if err != nil {
 			return
 		}
@@ -144,11 +177,18 @@ func (s *Server) handleStatus(client net.Conn) {
 		}
 		switch id {
 		case packetIDStatusReq:
+			if requested || r.Len() != 0 {
+				return
+			}
+			requested = true
 			if err := s.sendStatus(client); err != nil {
 				s.logf("send status: %v", err)
 				return
 			}
 		case packetIDPing:
+			if r.Len() != 8 {
+				return
+			}
 			var payload [8]byte
 			if _, err := io.ReadFull(r, payload[:]); err != nil {
 				s.logf("read ping payload: %v", err)
@@ -161,6 +201,7 @@ func (s *Server) handleStatus(client net.Conn) {
 				s.logf("send pong: %v", err)
 				return
 			}
+			return
 		default:
 			return
 		}
@@ -187,13 +228,17 @@ type statusResponse struct {
 
 func (s *Server) sendStatus(w io.Writer) error {
 	online := int(s.online.Load()) + s.cfg.FakeOnline
+	return s.sendStatusCounts(w, online, online+s.cfg.FakeMaxExtra)
+}
+
+func (s *Server) sendStatusCounts(w io.Writer, online, maximum int) error {
 	resp := statusResponse{
 		Version: statusVersion{
 			Name:     s.cfg.VersionName,
 			Protocol: s.cfg.Protocol,
 		},
 		Players: statusPlayers{
-			Max:    online + s.cfg.FakeMaxExtra,
+			Max:    maximum,
 			Online: online,
 			Sample: []any{},
 		},
@@ -221,7 +266,11 @@ func (s *Server) disconnect(w io.Writer, reason string) {
 }
 
 func (s *Server) handleLogin(client net.Conn, hs *handshakeInfo) {
-	body, err := readPacket(client)
+	deadline := time.Now().Add(s.cfg.loginTimeout)
+	if err := client.SetDeadline(deadline); err != nil {
+		return
+	}
+	body, err := readPacketLimit(client, maxLoginStartLength)
 	if err != nil {
 		s.logf("read login start: %v", err)
 		return
@@ -234,37 +283,11 @@ func (s *Server) handleLogin(client net.Conn, hs *handshakeInfo) {
 	}
 	s.logf("Login attempt from: %s", username)
 
-	if s.cfg.DuplicateKick && !s.addUser(username) {
-		s.logf("Disconnected user: %s (duplicate)", username)
-		s.disconnect(client, s.cfg.KickMessage)
-		return
-	}
-
-	s.online.Add(1)
-	defer s.online.Add(-1)
-	defer s.removeUser(username)
-
 	if s.cfg.LogConnections {
 		log.Printf("Forwarding connection for %s to %s", username, s.cfg.Backend)
 	}
 
-	s.proxy(client, body, hs.ProtocolVersion, hs.ServerAddress)
-}
-
-func (s *Server) addUser(name string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, ok := s.users[name]; ok {
-		return false
-	}
-	s.users[name] = struct{}{}
-	return true
-}
-
-func (s *Server) removeUser(name string) {
-	s.mu.Lock()
-	delete(s.users, name)
-	s.mu.Unlock()
+	s.proxy(client, body, hs.ProtocolVersion, hs.ServerAddress, deadline)
 }
 
 func (s *Server) upstreamAddr() string {
@@ -277,8 +300,15 @@ func (s *Server) upstreamAddr() string {
 	return s.cfg.Backend
 }
 
-func (s *Server) proxy(client net.Conn, loginBody []byte, protocolVersion int32, clientAddr string) {
-	upstream, err := net.DialTimeout("tcp", s.upstreamAddr(), s.cfg.dialTimeout)
+func (s *Server) proxy(client net.Conn, loginBody []byte, protocolVersion int32, clientAddr string, deadline time.Time) {
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		return
+	}
+	if remaining > s.cfg.dialTimeout {
+		remaining = s.cfg.dialTimeout
+	}
+	upstream, err := net.DialTimeout("tcp", s.upstreamAddr(), remaining)
 	if err != nil {
 		s.logf("dial backend: %v", err)
 		s.disconnect(client, "Failed to connect to server")
@@ -286,14 +316,13 @@ func (s *Server) proxy(client net.Conn, loginBody []byte, protocolVersion int32,
 	}
 	defer upstream.Close()
 
-	if err := s.optimizeTCP(upstream); err != nil {
-		s.logf("optimize backend: %v", err)
-		s.disconnect(client, "Failed to optimize connection")
+	s.optimizeTCP(upstream)
+	if err := upstream.SetDeadline(deadline); err != nil {
 		return
 	}
 
 	// HeaderMod: replace the client's requested host/port with the configured
-	// backend host/port. The backend validates this field, not the TCP peer.
+	// backend host/port used for virtual-host routing.
 	handshake, err := buildHandshake(protocolVersion, s.cfg.upstreamName(clientAddr), s.cfg.backendPort, stateLogin)
 	if err != nil {
 		s.logf("build handshake: %v", err)
@@ -311,30 +340,72 @@ func (s *Server) proxy(client net.Conn, loginBody []byte, protocolVersion int32,
 		return
 	}
 
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		_, _ = io.CopyBuffer(upstream, client, make([]byte, 1024))
-		closeWrite(upstream)
-	}()
-	go func() {
-		defer wg.Done()
-		_, _ = io.CopyBuffer(client, upstream, make([]byte, 4096))
-		closeWrite(client)
-	}()
-	wg.Wait()
+	// Wait for the first upstream byte within the same login budget. Do not
+	// decode or reframe it: encryption/compression and packet bytes stay opaque.
+	var first [32 * 1024]byte
+	n, err := upstream.Read(first[:])
+	if n == 0 {
+		s.logf("read first backend response: %v", err)
+		return
+	}
+	s.online.Add(1)
+	defer s.online.Add(-1)
+	if err := writeFull(client, first[:n]); err != nil {
+		s.logf("forward first backend response: %v", err)
+		return
+	}
+
+	// Front-end deadlines apply only to setup; opaque gameplay has no idle timeout.
+	if err := upstream.SetDeadline(time.Time{}); err != nil {
+		return
+	}
+	if err := client.SetDeadline(time.Time{}); err != nil {
+		return
+	}
+	if err := relay(client, upstream, s.cfg.drainTimeout); err != nil {
+		s.logf("relay: %v", err)
+	}
 }
 
-func closeWrite(conn net.Conn) {
-	if tcp, ok := conn.(*net.TCPConn); ok {
-		_ = tcp.CloseWrite()
+// relay retains half-close on EOF but bounds the remaining drain. Any I/O
+// failure closes both sockets immediately so the other copy cannot remain stuck.
+func relay(client, upstream net.Conn, drainTimeout time.Duration) error {
+	results := make(chan error, 2)
+	copyTo := func(dst, src net.Conn) {
+		_, err := io.Copy(dst, src)
+		if err == nil {
+			if cw, ok := dst.(interface{ CloseWrite() error }); ok {
+				err = cw.CloseWrite()
+			} else {
+				err = fmt.Errorf("connection does not support half-close")
+			}
+		}
+		results <- err
 	}
+	go copyTo(upstream, client)
+	go copyTo(client, upstream)
+	first := <-results
+	if first != nil {
+		_ = client.Close()
+		_ = upstream.Close()
+	} else {
+		// Both writes and reads are bounded while the peer finishes its final reply.
+		end := time.Now().Add(drainTimeout)
+		first = errors.Join(client.SetDeadline(end), upstream.SetDeadline(end))
+		if first != nil {
+			_ = client.Close()
+			_ = upstream.Close()
+		}
+	}
+	second := <-results
+	_ = client.Close()
+	_ = upstream.Close()
+	return errors.Join(first, second)
 }
 
 // startScanner runs the EveryCast-style probe loop: it walks BackendIPs in
 // round-robin, measures a TCP connect, keeps the last reachable IP as the
-// dial target, and adapts the probe budget with the same EWMA as ih-accel
+// dial target, and adapts the shared probe budget with an asymmetric EWMA
 // (fast samples get 25% weight, slow ones 2.5%).
 func (s *Server) startScanner() {
 	if len(s.cfg.BackendIPs) == 0 {
