@@ -19,32 +19,41 @@ go build -o ihproxy ./cmd/ihproxy
 
 ## 命令行
 
+参数采用 GNU 风格：短参数为单横线加单个字母（`-c`，区分大小写，可合并为 `-dt`），长参数为双横线加小写单词、多个单词用连字符连接（`--media-listen`），取值可写成 `--backend host:port` 或 `--backend=host:port`。
+
 ```sh
-ihproxy run     -config FILE            # 启动配置文件中出现的全部段
-ihproxy java    [-config FILE] [参数]   # 只运行 Java 版代理
-ihproxy bedrock [-config FILE] [参数]   # 只运行基岩版代理
-ihproxy check   -config FILE            # 校验配置后退出
-ihproxy version
+ihproxy run     -c FILE [-d]            # 启动配置文件中出现的全部段
+ihproxy java    [-c FILE] [参数]        # 只运行 Java 版代理
+ihproxy bedrock [-c FILE] [参数]        # 只运行基岩版代理
+ihproxy check   -c FILE                 # 校验配置后退出
+ihproxy version                         # 也可用 -V / --version
 ```
 
-程序不会自动搜索配置文件，需要通过 `-config` 显式指定；配置文件、证书和图标的相对路径均以进程当前工作目录为基准。收到 SIGINT 或 SIGTERM，或任一代理出错时，所有代理一起退出。
+程序不会自动搜索配置文件，需要通过 `-c` 显式指定；配置文件、证书和图标的相对路径均以进程当前工作目录为基准。收到 SIGINT 或 SIGTERM，或任一代理出错时，所有代理一起退出。参数错误或配置无效时退出码为 2。
 
-`java` 与 `bedrock` 子命令读取配置文件中对应的段（没有该段时使用默认值），再用命令行参数覆盖常用项；加 `-check` 只校验不启动。`check` 与 `-check` 会读取并校验图标，但不监听端口，也不验证 DNS、端口占用或后端可达性。
+`java` 与 `bedrock` 子命令读取配置文件中对应的段（没有该段时使用默认值），再用命令行参数覆盖常用项。`check` 与 `-t` 会读取并校验图标，但不监听端口，也不验证 DNS、端口占用或后端可达性。
 
 | 子命令 | 参数 | 作用 |
 |---|---|---|
-| 全部 | `-debug` | 启用调试日志（只能从 false 打开） |
-| `java` | `-listen` `-backend` `-host` `-motd` | 覆盖 `listen`、`backend`、`handshake_host`、`motd` |
-| `bedrock` | `-listen` `-media-listen` `-backend` `-host` `-motd` | 覆盖同名配置项 |
-| `bedrock` | `-advertise` | 逗号分隔的通告 IP，覆盖 `advertise` |
-| `bedrock` | `-backend-tls` | 打开 `backend_tls` |
+| 全部 | `-h`, `--help` | 显示帮助 |
+| `run` `java` `bedrock` | `-c`, `--config FILE` | 配置文件（`run`、`check` 必填） |
+| `run` `java` `bedrock` | `-d`, `--debug` | 启用调试日志 |
+| `java` `bedrock` | `-t`, `--check` | 只校验配置，不启动 |
+| `java` `bedrock` | `-l`, `--listen ADDR` | 覆盖 `listen` |
+| `java` `bedrock` | `-b`, `--backend HOST:PORT` | 覆盖 `backend` |
+| `java` `bedrock` | `-m`, `--motd TEXT` | 覆盖 `motd` |
+| `java` | `-H`, `--handshake-host HOST` | 覆盖 `handshake_host` |
+| `bedrock` | `-L`, `--media-listen ADDR` | 覆盖 `media_listen` |
+| `bedrock` | `-a`, `--advertise IP` | 覆盖 `advertise`；可重复或用逗号分隔 |
+| `bedrock` | `-T`, `--backend-tls` | 打开 `backend_tls` |
+| `bedrock` | `-H`, `--host HOST` | 覆盖 `host` |
 
 示例：
 
 ```sh
-ihproxy java -backend play.example.net:25565 -host play.example.net
-ihproxy bedrock -backend play.example.net:19132 -advertise 203.0.113.10
-cp configs/example.toml config.toml && ihproxy run -config config.toml
+ihproxy java -b play.example.net:25565 -H play.example.net
+ihproxy bedrock -b play.example.net:19132 -a 203.0.113.10 -a 2001:db8::10
+cp configs/example.toml config.toml && ihproxy run -c config.toml
 ```
 
 ## 配置

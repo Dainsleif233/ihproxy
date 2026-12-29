@@ -22,7 +22,7 @@ func exitCode(err error) int {
 
 func TestCheckExample(t *testing.T) {
 	var out bytes.Buffer
-	if err := run([]string{"check", "-config", "../../configs/example.toml"}, &out, &out); err != nil {
+	if err := run([]string{"check", "--config", "../../configs/example.toml"}, &out, &out); err != nil {
 		t.Fatalf("%v\n%s", err, out.String())
 	}
 	if !strings.Contains(out.String(), "configuration OK (java, bedrock)") {
@@ -32,17 +32,17 @@ func TestCheckExample(t *testing.T) {
 
 func TestSubcommandChecks(t *testing.T) {
 	var out bytes.Buffer
-	if err := run([]string{"java", "-backend", "play.example.net:25565", "-check"}, &out, &out); err != nil {
+	if err := run([]string{"java", "-b", "play.example.net:25565", "-H", "play.example.net", "--check"}, &out, &out); err != nil {
 		t.Fatal(err)
 	}
-	if err := run([]string{"bedrock", "-backend", "play.example.net:19132", "-advertise", "203.0.113.1", "-check"}, &out, &out); err != nil {
+	if err := run([]string{"bedrock", "--backend=play.example.net:19132", "-a", "203.0.113.1", "--advertise", "2001:db8::1", "-Tt"}, &out, &out); err != nil {
 		t.Fatal(err)
 	}
 	// Bedrock has no usable defaults for backend and advertise.
-	if err := run([]string{"bedrock", "-check"}, &out, &out); exitCode(err) != 2 {
+	if err := run([]string{"bedrock", "-t"}, &out, &out); exitCode(err) != 2 {
 		t.Fatalf("bedrock without backend: %v", err)
 	}
-	if err := run([]string{"bedrock", "-backend", "a:1", "-advertise", "nope", "-check"}, &out, &out); exitCode(err) != 2 {
+	if err := run([]string{"bedrock", "-b", "a:1", "-a", "nope", "-t"}, &out, &out); exitCode(err) != 2 {
 		t.Fatalf("bad advertise: %v", err)
 	}
 }
@@ -54,15 +54,18 @@ func TestUsageErrors(t *testing.T) {
 		{"frobnicate"},
 		{"run"},
 		{"check"},
-		{"java", "-nope"},
+		{"java", "--nope"},
+		{"java", "-backend", "a:1"}, // a single dash takes short flags only
 		{"java", "extra"},
 	} {
 		if err := run(args, &out, &out); exitCode(err) != 2 {
 			t.Fatalf("%v: %v", args, err)
 		}
 	}
-	if err := run([]string{"version"}, &out, &out); err != nil {
-		t.Fatal(err)
+	for _, args := range [][]string{{"version"}, {"-V"}, {"--version"}} {
+		if err := run(args, &out, &out); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
 	}
 }
 
@@ -72,7 +75,7 @@ func TestRunRejectsEmptyConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	if err := run([]string{"run", "-config", path}, &out, &out); exitCode(err) != 2 {
+	if err := run([]string{"run", "-c", path}, &out, &out); exitCode(err) != 2 {
 		t.Fatalf("empty config: %v", err)
 	}
 }

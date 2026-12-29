@@ -4,7 +4,6 @@ package main
 import (
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"log"
@@ -14,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+
+	flag "github.com/spf13/pflag"
 
 	"github.com/Dainsleif233/ihproxy/internal/bedrock"
 	"github.com/Dainsleif233/ihproxy/internal/config"
@@ -25,13 +26,17 @@ var version = "dev"
 const usage = `ihproxy - Minecraft Java Edition and Bedrock Edition proxy
 
 Usage:
-  ihproxy run     -config FILE          run every proxy section present in FILE
-  ihproxy java    [-config FILE] [flags] run only the Java Edition proxy
-  ihproxy bedrock [-config FILE] [flags] run only the Bedrock Edition proxy
-  ihproxy check   -config FILE          validate FILE and exit
-  ihproxy version                       print the version
+  ihproxy run     -c FILE [-d]            run every proxy section present in FILE
+  ihproxy java    [-c FILE] [flags]       run only the Java Edition proxy
+  ihproxy bedrock [-c FILE] [flags]       run only the Bedrock Edition proxy
+  ihproxy check   -c FILE                 validate FILE and exit
+  ihproxy version                         print the version
 
-Run "ihproxy <command> -h" for the flags of a command.
+Global flags:
+  -h, --help       show help
+  -V, --version    print the version
+
+Run "ihproxy <command> --help" for the flags of a command.
 `
 
 // exitError carries a process exit code.
@@ -76,10 +81,10 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return cmdBedrock(args, stdout, stderr)
 	case "check":
 		return cmdCheck(args, stdout, stderr)
-	case "version", "-version", "--version":
+	case "version", "-V", "--version":
 		fmt.Fprintln(stdout, "ihproxy", version)
 		return nil
-	case "help", "-h", "-help", "--help":
+	case "help", "-h", "--help":
 		fmt.Fprint(stdout, usage)
 		return nil
 	default:
@@ -91,7 +96,26 @@ func run(args []string, stdout, stderr io.Writer) error {
 func newFlagSet(name string, stderr io.Writer) *flag.FlagSet {
 	fs := flag.NewFlagSet("ihproxy "+name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	fs.SortFlags = false
+	fs.Usage = func() {
+		fmt.Fprintf(stderr, "Usage: ihproxy %s [flags]\n\nFlags:\n%s", name, fs.FlagUsages())
+	}
 	return fs
+}
+
+// commonFlags registers the flags every command shares.
+type commonFlags struct {
+	config string
+	debug  bool
+	check  bool
+}
+
+func addCommon(fs *flag.FlagSet, c *commonFlags, configHelp string, withCheck bool) {
+	fs.StringVarP(&c.config, "config", "c", "", configHelp)
+	fs.BoolVarP(&c.debug, "debug", "d", false, "verbose logging")
+	if withCheck {
+		fs.BoolVarP(&c.check, "check", "t", false, "validate the configuration and exit")
+	}
 }
 
 func parseFlags(fs *flag.FlagSet, args []string) error {
@@ -201,19 +225,19 @@ func serveAll(proxies []*proxy) error {
 
 func cmdRun(args []string, stderr io.Writer) error {
 	fs := newFlagSet("run", stderr)
-	path := fs.String("config", "", "path to the TOML config (required)")
-	debug := fs.Bool("debug", false, "verbose logging")
+	var c commonFlags
+	addCommon(fs, &c, "path to the TOML config (required)", false)
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
-	if *path == "" {
-		return &exitError{2, errors.New("run: -config is required")}
+	if c.config == "" {
+		return &exitError{2, errors.New("run: --config is required")}
 	}
-	f, err := config.Load(*path)
+	f, err := config.Load(c.config)
 	if err != nil {
 		return err
 	}
-	if *debug {
+	if c.debug {
 		f.SetDebug()
 	}
 	proxies, err := buildAll(f)
@@ -225,14 +249,15 @@ func cmdRun(args []string, stderr io.Writer) error {
 
 func cmdCheck(args []string, stdout, stderr io.Writer) error {
 	fs := newFlagSet("check", stderr)
-	path := fs.String("config", "", "path to the TOML config (required)")
+	var path string
+	fs.StringVarP(&path, "config", "c", "", "path to the TOML config (required)")
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
-	if *path == "" {
-		return &exitError{2, errors.New("check: -config is required")}
+	if path == "" {
+		return &exitError{2, errors.New("check: --config is required")}
 	}
-	f, err := config.Load(*path)
+	f, err := config.Load(path)
 	if err != nil {
 		return err
 	}
@@ -250,24 +275,23 @@ func cmdCheck(args []string, stdout, stderr io.Writer) error {
 
 func cmdJava(args []string, stdout, stderr io.Writer) error {
 	fs := newFlagSet("java", stderr)
-	path := fs.String("config", "", "path to a TOML config; its [java] section is used")
-	listen := fs.String("listen", "", "TCP listen address, e.g. :25565")
-	backend := fs.String("backend", "", "backend host:port")
-	host := fs.String("host", "", "hostname written into the backend handshake")
-	motd := fs.String("motd", "", "MOTD shown in the server list")
-	debug := fs.Bool("debug", false, "verbose logging")
-	check := fs.Bool("check", false, "validate the configuration and exit")
+	var c commonFlags
+	addCommon(fs, &c, "TOML config whose [java] section is used", true)
+	listen := fs.StringP("listen", "l", "", "TCP listen address, e.g. :25565")
+	backend := fs.StringP("backend", "b", "", "backend host:port")
+	host := fs.StringP("handshake-host", "H", "", "hostname written into the backend handshake")
+	motd := fs.StringP("motd", "m", "", "MOTD shown in the server list")
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
-	f, err := loadFile(*path)
+	f, err := loadFile(c.config)
 	if err != nil {
 		return err
 	}
 	if f.Java == nil {
 		f.Java = java.DefaultConfig()
 	}
-	if *debug {
+	if c.debug {
 		f.SetDebug()
 	} else {
 		f.Java.Debug, f.Java.LogConnections = f.Debug, f.LogConnections
@@ -281,7 +305,7 @@ func cmdJava(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if *check {
+	if c.check {
 		fmt.Fprintln(stdout, "configuration OK (java)")
 		return nil
 	}
@@ -290,27 +314,26 @@ func cmdJava(args []string, stdout, stderr io.Writer) error {
 
 func cmdBedrock(args []string, stdout, stderr io.Writer) error {
 	fs := newFlagSet("bedrock", stderr)
-	path := fs.String("config", "", "path to a TOML config; its [bedrock] section is used")
-	listen := fs.String("listen", "", "TCP signaling listen address, e.g. :19132")
-	mediaListen := fs.String("media-listen", "", "UDP media listen address (default: same as -listen)")
-	advertise := fs.String("advertise", "", "comma-separated proxy IPs written into answers")
-	backend := fs.String("backend", "", "backend signaling host:port")
-	backendTLS := fs.Bool("backend-tls", false, "use HTTPS for backend signaling")
-	host := fs.String("host", "", "Host header and SNI sent to the backend")
-	motd := fs.String("motd", "", "replace the server name in the server card")
-	debug := fs.Bool("debug", false, "verbose logging")
-	check := fs.Bool("check", false, "validate the configuration and exit")
+	var c commonFlags
+	addCommon(fs, &c, "TOML config whose [bedrock] section is used", true)
+	listen := fs.StringP("listen", "l", "", "TCP signaling listen address, e.g. :19132")
+	mediaListen := fs.StringP("media-listen", "L", "", "UDP media listen address (default: same as --listen)")
+	advertise := fs.StringSliceP("advertise", "a", nil, "proxy IP written into answers; repeat or comma-separate")
+	backend := fs.StringP("backend", "b", "", "backend signaling host:port")
+	backendTLS := fs.BoolP("backend-tls", "T", false, "use HTTPS for backend signaling")
+	host := fs.StringP("host", "H", "", "Host header and SNI sent to the backend")
+	motd := fs.StringP("motd", "m", "", "replace the server name in the server card")
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
-	f, err := loadFile(*path)
+	f, err := loadFile(c.config)
 	if err != nil {
 		return err
 	}
 	if f.Bedrock == nil {
 		f.Bedrock = bedrock.DefaultConfig()
 	}
-	if *debug {
+	if c.debug {
 		f.SetDebug()
 	} else {
 		f.Bedrock.Debug, f.Bedrock.LogConnections = f.Debug, f.LogConnections
@@ -324,12 +347,12 @@ func cmdBedrock(args []string, stdout, stderr io.Writer) error {
 	if *backendTLS {
 		cfg.BackendTLS = true
 	}
-	if *advertise != "" {
+	if len(*advertise) > 0 {
 		cfg.Advertise = nil
-		for _, ip := range strings.Split(*advertise, ",") {
+		for _, ip := range *advertise {
 			ip = strings.TrimSpace(ip)
 			if net.ParseIP(ip) == nil {
-				return &exitError{2, fmt.Errorf("-advertise: %q is not an IP address", ip)}
+				return &exitError{2, fmt.Errorf("--advertise: %q is not an IP address", ip)}
 			}
 			cfg.Advertise = append(cfg.Advertise, ip)
 		}
@@ -338,7 +361,7 @@ func cmdBedrock(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if *check {
+	if c.check {
 		fmt.Fprintln(stdout, "configuration OK (bedrock)")
 		return nil
 	}

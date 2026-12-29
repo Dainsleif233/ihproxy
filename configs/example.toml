@@ -1,4 +1,4 @@
-# ihproxy 示例配置。程序不会自动读取；启动时需要显式传入 -config。
+# ihproxy 示例配置。程序不会自动读取；启动时需要用 -c/--config 显式指定。
 # 复制为 config.toml 后按需修改，并删除不需要的段：
 # `ihproxy run` 只启动文件中出现的段。
 
