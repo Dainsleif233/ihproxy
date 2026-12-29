@@ -42,7 +42,7 @@ func TestSubcommandChecks(t *testing.T) {
 	if err := run([]string{"bedrock", "-t"}, &out, &out); exitCode(err) != 2 {
 		t.Fatalf("bedrock without backend: %v", err)
 	}
-	if err := run([]string{"bedrock", "-b", "a:1", "-a", "nope", "-t"}, &out, &out); exitCode(err) != 2 {
+	if err := run([]string{"bedrock", "-b", "a:1", "-a", "no_pe", "-t"}, &out, &out); exitCode(err) != 2 {
 		t.Fatalf("bad advertise: %v", err)
 	}
 }

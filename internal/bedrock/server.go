@@ -24,6 +24,7 @@ import (
 	"net/http/httptrace"
 	"net/netip"
 	"net/url"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -44,6 +45,10 @@ type Server struct {
 	scheme string
 
 	media *net.UDPConn
+
+	resolve  func(ctx context.Context, host string) ([]netip.Addr, error)
+	dnsMu    sync.Mutex
+	dnsCache map[string]dnsEntry
 
 	mu       sync.Mutex
 	sessions map[string]*session         // by backend ICE ufrag
@@ -70,6 +75,10 @@ func NewServer(cfg *Config) (*Server, error) {
 		sessions: make(map[string]*session),
 		clients:  make(map[netip.AddrPort]*session),
 		scheme:   "http",
+		dnsCache: make(map[string]dnsEntry),
+		resolve: func(ctx context.Context, host string) ([]netip.Addr, error) {
+			return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+		},
 	}
 	s.pool = pool.New(cfg.BackendIPs, cfg.backendPort, cfg.scanInterval, cfg.scanTimeout, s.logf)
 	if cfg.BackendTLS {
@@ -165,7 +174,7 @@ func (s *Server) ServeListeners(ctx context.Context, ln net.Listener, media *net
 		scheme = "https"
 	}
 	log.Printf("bedrock: signaling on %s (%s), media on udp %s, backend %s://%s, advertising %v port %d",
-		ln.Addr(), scheme, media.LocalAddr(), s.scheme, s.cfg.Backend, s.cfg.advertise, s.cfg.advertisePort)
+		ln.Addr(), scheme, media.LocalAddr(), s.scheme, s.cfg.Backend, s.cfg.Advertise, s.cfg.advertisePort)
 
 	var err error
 	select {
@@ -307,7 +316,13 @@ func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad backend answer", http.StatusBadGateway)
 		return
 	}
-	rewritten, err := rewriteAnswer(answer, s.cfg.advertise, s.cfg.advertisePort)
+	advertise, err := s.advertiseAddrs(r.Context())
+	if err != nil {
+		s.logf("join %s: advertise: %v", networkID, err)
+		http.Error(w, "relay unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	rewritten, err := rewriteAnswer(answer, advertise, s.cfg.advertisePort)
 	if err != nil {
 		http.Error(w, "bad backend answer", http.StatusBadGateway)
 		return
@@ -323,6 +338,69 @@ func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/sdp")
 	w.WriteHeader(resp.StatusCode)
 	_, _ = w.Write(rewritten)
+}
+
+const (
+	dnsTTL       = 30 * time.Second
+	maxAdvertise = 16
+)
+
+type dnsEntry struct {
+	addrs   []netip.Addr
+	expires time.Time
+}
+
+// advertiseAddrs returns the advertised IP literals plus the current
+// addresses of the advertised host names. A name that fails to resolve keeps
+// its last known addresses.
+func (s *Server) advertiseAddrs(ctx context.Context) ([]netip.Addr, error) {
+	addrs := append([]netip.Addr(nil), s.cfg.advertise...)
+	var firstErr error
+	for _, host := range s.cfg.advertiseHosts {
+		resolved, err := s.lookupAdvertise(ctx, host)
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+		for _, a := range resolved {
+			a = a.Unmap()
+			if a.IsValid() && !a.IsUnspecified() && a.Zone() == "" && !slices.Contains(addrs, a) {
+				addrs = append(addrs, a)
+			}
+		}
+	}
+	if len(addrs) > maxAdvertise {
+		addrs = addrs[:maxAdvertise]
+	}
+	if len(addrs) == 0 {
+		if firstErr == nil {
+			firstErr = errors.New("no advertised address")
+		}
+		return nil, firstErr
+	}
+	return addrs, nil
+}
+
+func (s *Server) lookupAdvertise(ctx context.Context, host string) ([]netip.Addr, error) {
+	now := time.Now()
+	s.dnsMu.Lock()
+	entry, ok := s.dnsCache[host]
+	s.dnsMu.Unlock()
+	if ok && now.Before(entry.expires) {
+		return entry.addrs, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, s.cfg.dialTimeout)
+	defer cancel()
+	addrs, err := s.resolve(ctx, host)
+	if err != nil || len(addrs) == 0 {
+		if err == nil {
+			err = fmt.Errorf("%s has no addresses", host)
+		}
+		return entry.addrs, err
+	}
+	s.dnsMu.Lock()
+	s.dnsCache[host] = dnsEntry{addrs: addrs, expires: now.Add(dnsTTL)}
+	s.dnsMu.Unlock()
+	return addrs, nil
 }
 
 // mediaTarget decides where a session's UDP goes. signaling is the address

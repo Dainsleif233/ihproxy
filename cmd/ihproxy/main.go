@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"net"
 	"os"
 	"os/signal"
 	"strings"
@@ -318,7 +317,7 @@ func cmdBedrock(args []string, stdout, stderr io.Writer) error {
 	addCommon(fs, &c, "TOML config whose [bedrock] section is used", true)
 	listen := fs.StringP("listen", "l", "", "TCP signaling listen address, e.g. :19132")
 	mediaListen := fs.StringP("media-listen", "L", "", "UDP media listen address (default: same as --listen)")
-	advertise := fs.StringSliceP("advertise", "a", nil, "proxy IP written into answers; repeat or comma-separate")
+	advertise := fs.StringSliceP("advertise", "a", nil, "proxy IP or host name written into answers; repeat or comma-separate")
 	backend := fs.StringP("backend", "b", "", "backend signaling host:port")
 	backendTLS := fs.BoolP("backend-tls", "T", false, "use HTTPS for backend signaling")
 	host := fs.StringP("host", "H", "", "Host header and SNI sent to the backend")
@@ -349,12 +348,8 @@ func cmdBedrock(args []string, stdout, stderr io.Writer) error {
 	}
 	if len(*advertise) > 0 {
 		cfg.Advertise = nil
-		for _, ip := range *advertise {
-			ip = strings.TrimSpace(ip)
-			if net.ParseIP(ip) == nil {
-				return &exitError{2, fmt.Errorf("--advertise: %q is not an IP address", ip)}
-			}
-			cfg.Advertise = append(cfg.Advertise, ip)
+		for _, a := range *advertise {
+			cfg.Advertise = append(cfg.Advertise, strings.TrimSpace(a))
 		}
 	}
 	p, err := buildBedrock(cfg)

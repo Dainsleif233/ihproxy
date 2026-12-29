@@ -305,7 +305,7 @@ func TestConfigValidation(t *testing.T) {
 	for name, mutate := range map[string]func(*Config){
 		"no backend":        func(c *Config) { c.Backend = "" },
 		"no advertise":      func(c *Config) { c.Advertise = nil },
-		"hostname advert":   func(c *Config) { c.Advertise = []string{"proxy.example"} },
+		"bad advertise":     func(c *Config) { c.Advertise = []string{"proxy_example"} },
 		"unspecified":       func(c *Config) { c.Advertise = []string{"0.0.0.0"} },
 		"bad backend ip":    func(c *Config) { c.BackendIPs = []string{"x"} },
 		"bad media target":  func(c *Config) { c.MediaTarget = "nowhere" },
@@ -318,6 +318,54 @@ func TestConfigValidation(t *testing.T) {
 		mutate(c)
 		if err := c.Normalize(); err == nil {
 			t.Fatalf("%s accepted", name)
+		}
+	}
+}
+
+func TestAdvertiseHostNames(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Backend = "play.example.net:19132"
+	cfg.Advertise = []string{"203.0.113.1", "Relay.Example.net."}
+	if err := cfg.Normalize(); err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.advertise) != 1 || len(cfg.advertiseHosts) != 1 || cfg.advertiseHosts[0] != "relay.example.net" {
+		t.Fatalf("advertise split: %v %v", cfg.advertise, cfg.advertiseHosts)
+	}
+	srv, err := NewServer(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	fail := false
+	srv.resolve = func(ctx context.Context, host string) ([]netip.Addr, error) {
+		calls++
+		if fail {
+			return nil, fmt.Errorf("dns down")
+		}
+		return []netip.Addr{netip.MustParseAddr("198.51.100.2"), netip.MustParseAddr("203.0.113.1")}, nil
+	}
+	got, err := srv.advertiseAddrs(context.Background())
+	if err != nil || fmt.Sprint(got) != "[203.0.113.1 198.51.100.2]" {
+		t.Fatalf("got %v %v", got, err)
+	}
+	if _, _ = srv.advertiseAddrs(context.Background()); calls != 1 {
+		t.Fatalf("cache not used, %d lookups", calls)
+	}
+	// An expired entry is kept when the lookup fails.
+	srv.dnsCache["relay.example.net"] = dnsEntry{addrs: srv.dnsCache["relay.example.net"].addrs}
+	fail = true
+	got, err = srv.advertiseAddrs(context.Background())
+	if err != nil || len(got) != 2 {
+		t.Fatalf("stale fallback: %v %v", got, err)
+	}
+
+	for _, bad := range []string{"-bad.example", "a..b", "under_score.example", "has space"} {
+		c := DefaultConfig()
+		c.Backend = "play.example.net:19132"
+		c.Advertise = []string{bad}
+		if err := c.Normalize(); err == nil {
+			t.Fatalf("accepted %q", bad)
 		}
 	}
 }

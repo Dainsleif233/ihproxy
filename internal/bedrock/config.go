@@ -52,7 +52,8 @@ type Config struct {
 	idleTimeout      time.Duration
 	scanInterval     time.Duration
 	scanTimeout      time.Duration
-	advertise        []netip.Addr
+	advertise        []netip.Addr // IP literals from advertise
+	advertiseHosts   []string     // host names from advertise, resolved per join
 	advertisePort    uint16
 	backendPort      uint16
 	backendHost      string
@@ -140,18 +141,24 @@ func (c *Config) Normalize() error {
 	}
 
 	if len(c.Advertise) == 0 {
-		return fmt.Errorf("bedrock.advertise must list the IP addresses clients use to reach the proxy")
+		return fmt.Errorf("bedrock.advertise must list the IP addresses or host names clients use to reach the proxy")
 	}
 	if len(c.Advertise) > 16 {
 		return fmt.Errorf("bedrock.advertise allows at most 16 addresses")
 	}
-	c.advertise = c.advertise[:0]
+	c.advertise, c.advertiseHosts = c.advertise[:0], c.advertiseHosts[:0]
 	for i, value := range c.Advertise {
-		addr, err := netip.ParseAddr(value)
-		if err != nil || addr.Zone() != "" || addr.IsUnspecified() {
-			return fmt.Errorf("bedrock.advertise[%d] must be a concrete IP literal", i)
+		if addr, err := netip.ParseAddr(value); err == nil {
+			if addr.Zone() != "" || addr.IsUnspecified() {
+				return fmt.Errorf("bedrock.advertise[%d] must be a concrete IP address", i)
+			}
+			c.advertise = append(c.advertise, addr.Unmap())
+			continue
 		}
-		c.advertise = append(c.advertise, addr.Unmap())
+		if !validHostname(value) {
+			return fmt.Errorf("bedrock.advertise[%d] must be an IP address or host name", i)
+		}
+		c.advertiseHosts = append(c.advertiseHosts, strings.ToLower(strings.TrimSuffix(value, ".")))
 	}
 
 	if (c.TLSCert == "") != (c.TLSKey == "") {
@@ -204,4 +211,25 @@ func (c *Config) tlsServerName() string {
 		return h
 	}
 	return c.Host
+}
+
+// validHostname reports whether s is a DNS host name (letters, digits and
+// hyphens in dot-separated labels).
+func validHostname(s string) bool {
+	s = strings.TrimSuffix(s, ".")
+	if s == "" || len(s) > 253 {
+		return false
+	}
+	for _, label := range strings.Split(s, ".") {
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-') {
+				return false
+			}
+		}
+	}
+	return true
 }

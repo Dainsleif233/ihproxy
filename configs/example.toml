@@ -50,7 +50,7 @@ favicon = ""
 listen = ":19132"
 # UDP 媒体监听地址；留空时与 listen 相同。
 media_listen = ""
-# 写进 answer 候选的代理地址，必须是客户端能访问的 IP 字面量。
+# 写进 answer 候选的代理地址，必须是客户端能访问的 IP 或域名（域名每次加入时解析）。
 advertise = ["203.0.113.10"]
 # 通告的 UDP 端口；0 表示取 media_listen 的端口（端口映射时才需要设置）。
 advertise_port = 0

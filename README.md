@@ -44,7 +44,7 @@ ihproxy version                         # 也可用 -V / --version
 | `java` `bedrock` | `-m`, `--motd TEXT` | 覆盖 `motd` |
 | `java` | `-H`, `--handshake-host HOST` | 覆盖 `handshake_host` |
 | `bedrock` | `-L`, `--media-listen ADDR` | 覆盖 `media_listen` |
-| `bedrock` | `-a`, `--advertise IP` | 覆盖 `advertise`；可重复或用逗号分隔 |
+| `bedrock` | `-a`, `--advertise ADDR` | 覆盖 `advertise`（IP 或域名）；可重复或用逗号分隔 |
 | `bedrock` | `-T`, `--backend-tls` | 打开 `backend_tls` |
 | `bedrock` | `-H`, `--host HOST` | 覆盖 `host` |
 
@@ -145,7 +145,7 @@ NetherNet 把连接拆成两部分：客户端先对服务器的 TCP 端口发 H
 |---|---:|---|
 | `listen` | `":19132"` | TCP 信令监听地址，即玩家填写的端口。 |
 | `media_listen` | 同 `listen` | UDP 媒体监听地址。 |
-| `advertise` | 必填 | 写进 answer 的代理 IP 字面量，必须是玩家能访问到的地址；最多 16 个，可同时给 IPv4 与 IPv6。 |
+| `advertise` | 必填 | 写进 answer 的代理地址，必须是玩家能访问到的地址。可写 IP 或域名：域名在每次加入时解析（缓存 30 秒，解析失败沿用上次结果），解析出的全部地址都写进 answer；合计最多 16 个，可同时给 IPv4 与 IPv6。 |
 | `advertise_port` | `0` | 通告的 UDP 端口；0 表示取 `media_listen` 的端口。代理前面还有端口映射时才需要设置。 |
 | `tls_cert` / `tls_key` | `""` | 同时设置时以 HTTPS 提供信令。证书需匹配玩家填写的域名；客户端经 HTTPS 信令时以 TLS 证书为信任锚，不弹出首次连接的服务器公钥确认。 |
 | `backend` | 必填 | 后端信令 `host:port`。 |
