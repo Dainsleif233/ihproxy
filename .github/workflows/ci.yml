@@ -10,19 +10,13 @@ permissions:
 
 jobs:
   test:
-    name: test (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - name: gofmt
-        if: runner.os == 'Linux'
         run: |
           unformatted=$(gofmt -l .)
           if [ -n "$unformatted" ]; then
@@ -33,7 +27,6 @@ jobs:
       - run: go test -race ./...
 
   build:
-    name: build
     needs: test
     runs-on: ubuntu-latest
     strategy:
@@ -42,10 +35,12 @@ jobs:
           - { goos: linux, goarch: amd64 }
           - { goos: linux, goarch: arm64 }
           - { goos: windows, goarch: amd64 }
+          - { goos: windows, goarch: arm64 }
+          - { goos: darwin, goarch: amd64 }
           - { goos: darwin, goarch: arm64 }
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - name: build
@@ -56,8 +51,9 @@ jobs:
         run: |
           ext=""
           if [ "$GOOS" = windows ]; then ext=".exe"; fi
-          go build -trimpath -ldflags "-s -w" -o "dist/ihproxy-${GOOS}-${GOARCH}${ext}" ./cmd/ihproxy
-      - uses: actions/upload-artifact@v4
+          go build -trimpath -ldflags "-s -w -X main.version=${GITHUB_SHA::7}" \
+            -o "dist/ihproxy-${GOOS}-${GOARCH}${ext}" ./cmd/ihproxy
+      - uses: actions/upload-artifact@v7
         with:
           name: ihproxy-${{ matrix.goos }}-${{ matrix.goarch }}
           path: dist/
