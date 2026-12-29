@@ -1,4 +1,4 @@
-package main
+package java
 
 import (
 	"bytes"
@@ -36,7 +36,7 @@ type Server struct {
 	scanRTT   atomic.Int64 // adaptive probe budget, nanoseconds
 }
 
-func newServer(cfg *Config) (*Server, error) {
+func NewServer(cfg *Config) (*Server, error) {
 	s := &Server{cfg: cfg}
 	if cfg.Favicon != "" {
 		file, err := os.Open(cfg.Favicon)
@@ -78,7 +78,7 @@ func (s *Server) logf(format string, args ...any) {
 	}
 }
 
-func (s *Server) serve() error {
+func (s *Server) Serve() error {
 	ln, err := net.Listen("tcp", s.cfg.Listen)
 	if err != nil {
 		return err
@@ -398,11 +398,11 @@ func relay(client, upstream net.Conn, drainTimeout time.Duration) error {
 	return errors.Join(first, second)
 }
 
-// startScanner runs the EveryCast-style probe loop: it walks BackendIPs in
+// StartScanner runs the EveryCast-style probe loop: it walks BackendIPs in
 // round-robin, measures a TCP connect, keeps the last reachable IP as the
 // dial target, and adapts the shared probe budget with an asymmetric EWMA
 // (fast samples get 25% weight, slow ones 2.5%).
-func (s *Server) startScanner() {
+func (s *Server) StartScanner() {
 	if len(s.cfg.BackendIPs) == 0 {
 		return
 	}

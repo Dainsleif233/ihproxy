@@ -1,4 +1,4 @@
-package main
+package java
 
 import (
 	"bytes"
@@ -32,10 +32,10 @@ func TestServerRejectsUnusableStatusConfiguration(t *testing.T) {
 			}
 			cfg := defaultConfig()
 			cfg.Favicon = path
-			if err := cfg.normalize(); err != nil {
+			if err := cfg.Normalize(); err != nil {
 				t.Fatal(err)
 			}
-			_, err := newServer(cfg)
+			_, err := NewServer(cfg)
 			if (err == nil) != tc.ok {
 				t.Fatalf("accepted=%v, err=%v", tc.ok, err)
 			}
@@ -43,20 +43,20 @@ func TestServerRejectsUnusableStatusConfiguration(t *testing.T) {
 	}
 	cfg := defaultConfig()
 	cfg.MOTD = strings.Repeat("x", 32767)
-	if err := cfg.normalize(); err != nil {
+	if err := cfg.Normalize(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := newServer(cfg); err == nil {
+	if _, err := NewServer(cfg); err == nil {
 		t.Fatal("oversized status JSON accepted")
 	}
 }
 
 func TestStatusReservesSpaceForPlayerCountGrowth(t *testing.T) {
 	cfg := defaultConfig()
-	if err := cfg.normalize(); err != nil {
+	if err := cfg.Normalize(); err != nil {
 		t.Fatal(err)
 	}
-	srv, err := newServer(cfg)
+	srv, err := NewServer(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +81,7 @@ func TestStatusReservesSpaceForPlayerCountGrowth(t *testing.T) {
 	if err := srv.sendStatus(io.Discard); err != nil {
 		t.Fatalf("initial status should fit: %v", err)
 	}
-	if _, err := newServer(cfg); err == nil {
+	if _, err := NewServer(cfg); err == nil {
 		t.Fatal("no room reserved for changing player counts")
 	}
 }

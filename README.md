@@ -17,8 +17,8 @@ ihproxy 是 [ih-accel](https://github.com/huzpsb/ih-accel) 的 Go 语言开源�
 需要 Go 1.22 或更高版本。TOML 配置由 [go-toml/v2](https://github.com/pelletier/go-toml) v2.4.3 解析。
 
 ```sh
-go build -o ihproxy .
-cp config.example.toml config.toml
+go build -o ihproxy ./cmd/ihproxy
+cp configs/example.toml config.toml
 ./ihproxy -config config.toml
 ```
 
@@ -47,7 +47,7 @@ cp config.example.toml config.toml
 
 ## 配置
 
-从 [config.example.toml](config.example.toml) 复制并编辑。配置为平铺的 snake_case TOML；旧 JSON 配置不再支持。未知键会导致读取失败，避免拼错配置时静默使用默认值。`duplicate_kick` 与 `kick_message` 不再是代理配置项：身份认证与同名登录行为交由后端处理。
+从 [configs/example.toml](configs/example.toml) 复制并编辑。配置为平铺的 snake_case TOML；旧 JSON 配置不再支持。未知键会导致读取失败，避免拼错配置时静默使用默认值。`duplicate_kick` 与 `kick_message` 不再是代理配置项：身份认证与同名登录行为交由后端处理。
 
 ```toml
 listen = ":25565"
@@ -132,7 +132,7 @@ MOTD 状态应答由代理本地生成；不会查询后端状态或认证服务
 ```sh
 go test -race ./...
 go vet ./...
-go test -run '^$' -bench BenchmarkRelay -benchmem
+go test -run '^$' -bench BenchmarkRelay -benchmem ./internal/java
 ```
 
 `BenchmarkRelay` 在本机回环 TCP 上测量 32 字节往返，分别比较 `buffer_kb=0/128` 与 `nodelay=false/true` 的四种组合。基准报告 `ns/op` 与 `allocs/op`；计时器精度允许时也报告 p50、p95、p99。运行结果只反映该回环测试条件，可用于对比配置，不代表公网链路或真实游戏负载的表现。

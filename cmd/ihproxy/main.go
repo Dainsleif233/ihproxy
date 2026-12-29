@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"log"
 	"os"
+
+	"github.com/Dainsleif233/ihproxy/internal/java"
 )
 
 func main() {
@@ -23,7 +25,7 @@ func main() {
 		return
 	}
 
-	cfg, err := loadConfig(*cfgPath)
+	cfg, err := java.LoadConfig(*cfgPath)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -43,12 +45,12 @@ func main() {
 		cfg.Debug = true
 	}
 
-	if err := cfg.normalize(); err != nil {
+	if err := cfg.Normalize(); err != nil {
 		fmt.Fprintf(os.Stderr, "invalid config: %v\n", err)
 		os.Exit(2)
 	}
 
-	srv, err := newServer(cfg)
+	srv, err := java.NewServer(cfg)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -56,8 +58,8 @@ func main() {
 		fmt.Println("configuration OK")
 		return
 	}
-	srv.startScanner()
-	if err := srv.serve(); err != nil {
+	srv.StartScanner()
+	if err := srv.Serve(); err != nil {
 		log.Fatal(err)
 	}
 }

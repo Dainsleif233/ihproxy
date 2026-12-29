@@ -1,4 +1,4 @@
-module ihproxy
+module github.com/Dainsleif233/ihproxy
 
 go 1.22
 

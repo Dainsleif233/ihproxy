@@ -1,4 +1,4 @@
-package main
+package java
 
 import (
 	"bytes"
@@ -81,7 +81,7 @@ func defaultConfig() *Config {
 	}
 }
 
-func loadConfig(path string) (*Config, error) {
+func LoadConfig(path string) (*Config, error) {
 	cfg := defaultConfig()
 	if path == "" {
 		return cfg, nil
@@ -153,7 +153,7 @@ func trustedPrefix(value string) (netip.Prefix, error) {
 	return netip.PrefixFrom(addr, addr.BitLen()), nil
 }
 
-func (c *Config) normalize() error {
+func (c *Config) Normalize() error {
 	var err error
 	if c.dialTimeout, err = parseDuration("dial_timeout", c.DialTimeout); err != nil {
 		return err

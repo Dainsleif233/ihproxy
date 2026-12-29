@@ -1,4 +1,4 @@
-package main
+package java
 
 import (
 	"fmt"
@@ -64,10 +64,10 @@ func BenchmarkRelay(b *testing.B) {
 				cfg := defaultConfig()
 				cfg.BufferKB = buffer
 				cfg.NoDelay = noDelay
-				if err := cfg.normalize(); err != nil {
+				if err := cfg.Normalize(); err != nil {
 					b.Fatal(err)
 				}
-				srv, err := newServer(cfg)
+				srv, err := NewServer(cfg)
 				if err != nil {
 					b.Fatal(err)
 				}

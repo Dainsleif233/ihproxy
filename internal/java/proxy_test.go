@@ -1,4 +1,4 @@
-package main
+package java
 
 import (
 	"bytes"
@@ -56,12 +56,12 @@ func testConfig(backend string) *Config {
 
 func startProxy(t *testing.T, cfg *Config) (net.Listener, *Server) {
 	t.Helper()
-	if err := cfg.normalize(); err != nil {
-		t.Fatalf("normalize: %v", err)
+	if err := cfg.Normalize(); err != nil {
+		t.Fatalf("Normalize: %v", err)
 	}
-	srv, err := newServer(cfg)
+	srv, err := NewServer(cfg)
 	if err != nil {
-		t.Fatalf("newServer: %v", err)
+		t.Fatalf("NewServer: %v", err)
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
