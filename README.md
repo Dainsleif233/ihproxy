@@ -1,8 +1,64 @@
 # ihproxy
 
-ihproxy 是 [ih-accel](https://github.com/huzpsb/ih-accel) 的 Go 语言开源实现，为 Minecraft Java Edition 提供握手主机名改写、本地服务器列表状态响应和登录连接 TCP 透传。它适用于需要让后端按握手主机名路由的部署。
+ihproxy 是 Minecraft 加速代理，包含两个并列的功能：
 
-## 工作方式
+- **Java 版**：[ih-accel](https://github.com/huzpsb/ih-accel) 的 Go 语言开源实现，提供握手主机名改写、本地服务器列表状态响应和登录连接 TCP 透传，适用于需要让后端按握手主机名路由的部署。
+- **基岩版**：NetherNet（Bedrock 1.26.50 起的 WebRTC 传输）中继。转发 HTTP 信令，改写 SDP 中的 ICE 候选，并在一个 UDP 端口上转发媒体，不需要改动后端配置。
+
+两者共用后端 IP 池（`backend_ips`）：按列表轮询做 TCP 探测，新连接拨号到最近一次探测成功的 IP。
+
+## 构建
+
+需要 Go 1.22 或更高版本。TOML 配置由 [go-toml/v2](https://github.com/pelletier/go-toml) v2.4.3 解析。
+
+```sh
+go build -o ihproxy ./cmd/ihproxy
+```
+
+各平台二进制也可从 GitHub Actions 的构建产物下载。
+
+## 命令行
+
+```sh
+ihproxy run     -config FILE            # 启动配置文件中出现的全部段
+ihproxy java    [-config FILE] [参数]   # 只运行 Java 版代理
+ihproxy bedrock [-config FILE] [参数]   # 只运行基岩版代理
+ihproxy check   -config FILE            # 校验配置后退出
+ihproxy version
+```
+
+程序不会自动搜索配置文件，需要通过 `-config` 显式指定；配置文件、证书和图标的相对路径均以进程当前工作目录为基准。收到 SIGINT 或 SIGTERM，或任一代理出错时，所有代理一起退出。
+
+`java` 与 `bedrock` 子命令读取配置文件中对应的段（没有该段时使用默认值），再用命令行参数覆盖常用项；加 `-check` 只校验不启动。`check` 与 `-check` 会读取并校验图标，但不监听端口，也不验证 DNS、端口占用或后端可达性。
+
+| 子命令 | 参数 | 作用 |
+|---|---|---|
+| 全部 | `-debug` | 启用调试日志（只能从 false 打开） |
+| `java` | `-listen` `-backend` `-host` `-motd` | 覆盖 `listen`、`backend`、`handshake_host`、`motd` |
+| `bedrock` | `-listen` `-media-listen` `-backend` `-host` `-motd` | 覆盖同名配置项 |
+| `bedrock` | `-advertise` | 逗号分隔的通告 IP，覆盖 `advertise` |
+| `bedrock` | `-backend-tls` | 打开 `backend_tls` |
+
+示例：
+
+```sh
+ihproxy java -backend play.example.net:25565 -host play.example.net
+ihproxy bedrock -backend play.example.net:19132 -advertise 203.0.113.10
+cp configs/example.toml config.toml && ihproxy run -config config.toml
+```
+
+## 配置
+
+从 [configs/example.toml](configs/example.toml) 复制并编辑。文件由全局选项和 `[java]`、`[bedrock]` 两段组成，删掉不需要的段即可只运行一种代理。未知键会导致读取失败，避免拼错配置时静默使用默认值。
+
+| 全局键 | 默认值 | 说明 |
+|---|---:|---|
+| `debug` | `false` | 输出两个代理的详细日志。 |
+| `log_connections` | `false` | 记录被转发的用户名（Java）或网络 ID（基岩版）及后端目标。请按部署环境评估日志的隐私与保留策略。 |
+
+## Java 版
+
+### 工作方式
 
 - 代理在本地读取并解析客户端握手。状态查询和 Ping 由本地应答，不会转发到后端。
 - 登录连接按配置拨号后端，并重建握手：保留客户端协议号，写入配置的 `handshake_host` 与后端端口，然后转发客户端的 Login Start 包。随后等待并转发后端首次响应数据（单次 `Read` 最多读取 32 KiB），不解析该响应，并清除设置阶段的 deadline。
@@ -12,75 +68,11 @@ ihproxy 是 [ih-accel](https://github.com/huzpsb/ih-accel) 的 Go 语言开源�
 
 协议解析有明确上限：普通握手主机名最多 255 个字符；握手包体最多 32,783 字节（包含可信转发后缀）；Login Start 包体最多 1,024 字节；状态请求或 Ping 包体最多 9 字节，均不含外层长度前缀。状态应答 JSON 的总长度上限为 32,767 字节，配置会在启动时校验。超出限制或格式不合法的连接会被关闭。
 
-## 构建与运行
+### 配置（`[java]`）
 
-需要 Go 1.22 或更高版本。TOML 配置由 [go-toml/v2](https://github.com/pelletier/go-toml) v2.4.3 解析。
+`duplicate_kick` 与 `kick_message` 不是代理配置项：身份认证与同名登录行为交由后端处理。
 
-```sh
-go build -o ihproxy ./cmd/ihproxy
-cp configs/example.toml config.toml
-./ihproxy -config config.toml
-```
-
-程序不会自动搜索或读取配置文件；需要通过 `-config` 显式指定路径。配置文件和图标的相对路径均以进程当前工作目录为基准。启动前可运行 `./ihproxy -config config.toml -check-config` 检查配置和图标；该命令不会监听端口或探测后端，也不验证 DNS、端口占用或后端可达性。
-
-也可以用命令行覆盖常用项：
-
-```sh
-./ihproxy -listen :25565 -backend play.example.net:25565 -host play.example.net
-```
-
-可用参数：
-
-| 参数 | 作用 |
-|---|---|
-| `-config` | 读取指定 TOML 文件；不指定时使用内建默认值 |
-| `-listen` | 覆盖监听地址 |
-| `-backend` | 覆盖后端 `host:port` |
-| `-host` | 覆盖写入后端握手的主机名 |
-| `-motd` | 覆盖服务器列表 MOTD |
-| `-debug` | 启用调试日志 |
-| `-version` | 打印版本信息并退出 |
-| `-check-config` | 校验指定配置后退出，不启动监听 |
-
-配置文件提供完整选项；命令行只覆盖上表所列字段。布尔型 `-debug` 仅能从默认的 false 打开。
-
-## 配置
-
-从 [configs/example.toml](configs/example.toml) 复制并编辑。配置为平铺的 snake_case TOML；旧 JSON 配置不再支持。未知键会导致读取失败，避免拼错配置时静默使用默认值。`duplicate_kick` 与 `kick_message` 不再是代理配置项：身份认证与同名登录行为交由后端处理。
-
-```toml
-listen = ":25565"
-backend = "mc.hypixel.net:25565"
-handshake_host = "mc.hypixel.net"
-preserve_suffix = false
-trusted_proxies = []
-backend_ips = []
-
-dial_timeout = "5s"
-handshake_timeout = "5s"
-status_timeout = "5s"
-login_timeout = "10s"
-drain_timeout = "5s"
-scan_interval = "2s"
-scan_timeout = "1s"
-
-buffer_kb = 128
-keepalive = "500ms"
-nodelay = false
-
-motd = "§aihproxy\n§7Hypixel-like header-rewriting proxy"
-version_name = "ihproxy"
-protocol = 47
-fake_online = 5
-fake_max_extra = 1
-favicon = ""
-
-debug = false
-log_connections = false
-```
-
-### 连接与转发
+#### 连接与转发
 
 | 键 | 默认值 | 说明 |
 |---|---:|---|
@@ -93,7 +85,7 @@ log_connections = false
 
 NUL 后缀可能承载 BungeeCord 或 Forge 转发身份数据。仅在代理前方确实有受信任的代理层时才启用：把该层连接到 ihproxy 时实际使用的源 IP 或网段写入 `trusted_proxies`。未经信任的 NUL 握手会被拒绝。Forge 兼容同样受此信任校验约束；不要为了兼容而把不受信任的公网范围加入列表。
 
-### 超时
+#### 超时
 
 所有超时均使用 Go duration 格式，例如 `250ms`、`5s`。
 
@@ -105,11 +97,11 @@ NUL 后缀可能承载 BungeeCord 或 Forge 转发身份数据。仅在代理前
 | `dial_timeout` | `5s` | 后端拨号的单独上限；实际拨号时限不会超过 `login_timeout` 剩余预算。 |
 | `drain_timeout` | `5s` | 任一方向 EOF 并半关闭写端后，等待另一方向完成排空的上限。 |
 
-### IP 池
+#### IP 池
 
 填写 `backend_ips` 后，代理按列表轮询执行 TCP 连通性探测，使用最近一次成功探测的 IP 作为新连接拨号目标；探测预算会根据成功样本自适应调整。`scan_interval`（默认 `2s`）控制探测间隔，`scan_timeout`（默认 `1s`）是初始探测预算。该机制不对连接失败执行逐地址重试，也不保证所选地址延迟最低、后端可用性或绕过 Anycast；IP 池故障时请由部署方处理。
 
-### Socket 与状态应答
+#### Socket 与状态应答
 
 | 键 | 默认值 | 说明 |
 |---|---:|---|
@@ -122,10 +114,55 @@ NUL 后缀可能承载 BungeeCord 或 Forge 转发身份数据。仅在代理前
 | `fake_online` | `5` | 加到当前透传连接数上的状态在线人数偏移。 |
 | `fake_max_extra` | `1` | 状态响应最大人数 = 响应在线人数 + 此值。 |
 | `favicon` | `""` | 可选 PNG 文件路径；文件最多 20 KiB，必须为可完整解码的 64×64 PNG，作为 data URI 发送。 |
-| `debug` | `false` | 输出握手、登录与连接处理的详细日志。 |
-| `log_connections` | `false` | 记录被转发的用户名和后端目标。请按部署环境评估日志的隐私与保留策略。 |
 
 MOTD 状态应答由代理本地生成；不会查询后端状态或认证服务。状态响应 JSON 总长需不超过 32,767 字节，程序启动时会为在线人数的位数增长预留空间后验证。`protocol`、在线人数和图标只影响客户端列表显示。
+
+## 基岩版
+
+### 工作方式
+
+NetherNet 把连接拆成两部分：客户端先对服务器的 TCP 端口发 HTTP 请求交换 SDP（`GET /v1/join` 取服务器卡片，`POST /v1/join/{networkId}` 提交完整 offer 并取回完整 answer），再按 answer 里的 ICE 候选通过 UDP 建立 ICE、DTLS、SCTP。
+
+- **信令。** `GET /v1/join` 原样转发后端的服务器卡片，设置 `motd` 时替换其中的 `name`。`POST` 时先删掉 offer 中的全部 ICE 候选再转给后端，后端只能从代理发来的连通性检查中得知对端地址，因此只会把媒体发给代理；后端的非 2xx 响应原样返回给客户端。
+- **answer 改写。** 记下 answer 的 `ice-ufrag` 和后端 UDP 候选，把全部候选替换为 `advertise` 中每个 IP 加通告端口的 host 候选。`a=fingerprint` 与 `a=identity` 一字不改，所以 DTLS、玩家身份断言、服务器 TOFU 校验和游戏加密都仍是客户端与后端端到端，代理看不到内容，也无需任何账号。
+- **媒体。** 所有玩家共用一个 UDP 端口。来自未知地址的包必须是 STUN Binding Request，且 USERNAME 前半段是某个会话的后端 ufrag，才会绑定到该会话；之后该地址的所有包都转给后端，后端回包发给该会话当前的客户端地址。其余包直接丢弃，代理只会向后端 answer 指定或信令实际连接的地址发包，不会被利用为向任意地址发包的跳板。
+- **会话回收。** 返回 answer 后 `bind_timeout` 内没有客户端绑定、或双向无流量超过 `idle_timeout` 的会话会被关闭。
+
+后端看到的玩家地址都是代理的地址。
+
+### 配置（`[bedrock]`）
+
+| 键 | 默认值 | 说明 |
+|---|---:|---|
+| `listen` | `":19132"` | TCP 信令监听地址，即玩家填写的端口。 |
+| `media_listen` | 同 `listen` | UDP 媒体监听地址。 |
+| `advertise` | 必填 | 写进 answer 的代理 IP 字面量，必须是玩家能访问到的地址；最多 16 个，可同时给 IPv4 与 IPv6。 |
+| `advertise_port` | `0` | 通告的 UDP 端口；0 表示取 `media_listen` 的端口。代理前面还有端口映射时才需要设置。 |
+| `tls_cert` / `tls_key` | `""` | 同时设置时以 HTTPS 提供信令。证书需匹配玩家填写的域名；客户端经 HTTPS 信令时以 TLS 证书为信任锚，不弹出首次连接的服务器公钥确认。 |
+| `backend` | 必填 | 后端信令 `host:port`。 |
+| `backend_tls` | `false` | 后端使用 HTTPS 信令时设为 true。 |
+| `host` | `""` | 覆盖发往后端的 Host 头和 TLS SNI；留空使用 `backend` 的主机名。 |
+| `backend_ips` | `[]` | 后端 IP 池；非空时信令拨号到最近一次探测成功的 IP，端口沿用 `backend`，Host 与 SNI 不变。 |
+| `media_target` | `"auto"` | 媒体发往何处，见下文。 |
+| `dial_timeout` | `5s` | 连接后端信令的时限（含 TLS 握手）。 |
+| `signaling_timeout` | `10s` | 一次信令请求（含等待后端 answer）的总时限。 |
+| `bind_timeout` | `15s` | 返回 answer 后等待客户端第一个 STUN 包的时限。 |
+| `idle_timeout` | `60s` | 会话双向无流量的回收时限。 |
+| `scan_interval` / `scan_timeout` | `2s` / `1s` | IP 池的探测间隔与初始探测预算，含义同 Java 版。 |
+| `max_sessions` | `1024` | 同时存在的会话上限，超出时新加入返回 503。 |
+| `motd` | `""` | 非空时替换服务器卡片中的名称。 |
+
+`media_target` 决定后端媒体地址：
+
+- `candidate`：使用后端 answer 中的 UDP 候选，优先 srflx，其次可公网路由的 host 候选。后端正确配置了 `server-udp-ports` / `server-public-ip` 时就是它对外的地址。
+- `signaling`：使用信令实际连到的 IP，加上候选中的端口。配合 `backend_ips` 时用这个，让媒体与信令走同一个入口 IP。
+- `auto`（默认）：候选地址不可公网路由而信令 IP 可以时按 `signaling`，否则按 `candidate`。
+
+### 部署
+
+在代理机上放行 TCP `listen` 端口和 UDP `media_listen` 端口，`advertise` 填代理机的公网 IP（机器本身在 NAT 后面时填映射后的公网 IP，必要时设置 `advertise_port`）。玩家添加服务器时填写代理的地址和端口；用域名加 `tls_cert` / `tls_key` 提供 HTTPS 信令可以免去首次连接时的确认。
+
+基岩版中继目前只有本地模拟后端的自动化测试，尚未用真实客户端与服务器验证。
 
 ## 验证
 
@@ -136,3 +173,15 @@ go test -run '^$' -bench BenchmarkRelay -benchmem ./internal/java
 ```
 
 `BenchmarkRelay` 在本机回环 TCP 上测量 32 字节往返，分别比较 `buffer_kb=0/128` 与 `nodelay=false/true` 的四种组合。基准报告 `ns/op` 与 `allocs/op`；计时器精度允许时也报告 p50、p95、p99。运行结果只反映该回环测试条件，可用于对比配置，不代表公网链路或真实游戏负载的表现。
+
+## 目录结构
+
+```
+cmd/ihproxy/        命令行入口
+internal/config/    配置文件加载
+internal/java/      Java 版代理
+internal/bedrock/   基岩版 NetherNet 中继
+internal/pool/      后端 IP 池探测
+configs/            示例配置
+docs/               分析文档
+```
