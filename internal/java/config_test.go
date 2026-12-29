@@ -2,27 +2,13 @@ package java
 
 import (
 	"net"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
 
-func writeConfig(t *testing.T, content string) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "config.toml")
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return path
-}
-
-func TestLoadConfigDefaultsAndTOML(t *testing.T) {
-	cfg, err := LoadConfig("")
-	if err != nil {
-		t.Fatal(err)
-	}
+func TestDefaultConfig(t *testing.T) {
+	cfg := DefaultConfig()
 	if cfg.HandshakeTimeout != "5s" || cfg.StatusTimeout != "5s" || cfg.LoginTimeout != "10s" || cfg.DrainTimeout != "5s" {
 		t.Fatalf("unexpected timeout defaults: %+v", cfg)
 	}
@@ -32,25 +18,10 @@ func TestLoadConfigDefaultsAndTOML(t *testing.T) {
 	if cfg.BufferKB != 128 || cfg.NoDelay || cfg.handshakeTimeout != 5*time.Second || cfg.loginTimeout != 10*time.Second {
 		t.Fatalf("unexpected normalized defaults: %+v", cfg)
 	}
-
-	cfg, err = LoadConfig("../../configs/example.toml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := cfg.Normalize(); err != nil {
-		t.Fatalf("example config is invalid: %v", err)
-	}
-}
-
-func TestLoadConfigRejectsUnknownFields(t *testing.T) {
-	_, err := LoadConfig(writeConfig(t, "listen = \"127.0.0.1:25565\"\nunknown_option = true\n"))
-	if err == nil || !strings.Contains(err.Error(), "unknown_option") {
-		t.Fatalf("expected unknown field error, got %v", err)
-	}
 }
 
 func TestNormalizeTrustedProxyAndSuffix(t *testing.T) {
-	cfg := defaultConfig()
+	cfg := DefaultConfig()
 	cfg.PreserveSuffix = true
 	cfg.TrustedProxies = []string{"10.0.0.0/8", "192.0.2.4"}
 	if err := cfg.Normalize(); err != nil {
@@ -94,7 +65,7 @@ func TestNormalizeRejectsInvalidValues(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cfg := defaultConfig()
+			cfg := DefaultConfig()
 			tt.mutate(cfg)
 			if err := cfg.Normalize(); err == nil {
 				t.Fatal("expected validation error")
@@ -104,7 +75,7 @@ func TestNormalizeRejectsInvalidValues(t *testing.T) {
 }
 
 func TestNormalizeOptionalBufferAndDisabledKeepAlive(t *testing.T) {
-	cfg := defaultConfig()
+	cfg := DefaultConfig()
 	cfg.BufferKB = 0
 	cfg.KeepAlive = "0"
 	if err := cfg.Normalize(); err != nil {

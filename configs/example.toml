@@ -1,13 +1,22 @@
-# 此示例不会被程序自动读取；启动时需要显式传入 -config config.toml。
-# 将本文件复制为 config.toml 后按需修改。
+# ihproxy 示例配置。程序不会自动读取；启动时需要显式传入 -config。
+# 复制为 config.toml 后按需修改，并删除不需要的段：
+# `ihproxy run` 只启动文件中出现的段。
 
+debug = false
+# 记录被转发的用户名（Java）或网络 ID（基岩版）及后端目标。
+log_connections = false
+
+# ---------------------------------------------------------------------------
+# Java 版：握手主机名改写 + 本地状态应答 + 登录后 TCP 透传
+# ---------------------------------------------------------------------------
+[java]
 listen = ":25565"
 backend = "mc.hypixel.net:25565"
 handshake_host = "mc.hypixel.net"
 preserve_suffix = false
 # 仅当来源地址匹配 trusted_proxies 时，才允许保留身份转发后缀。
 trusted_proxies = []
-# 后端 IP 池保持现有扫描配置及行为；留空时由 backend 解析。
+# 后端 IP 池：非空时拨号到最近一次探测成功的 IP，端口沿用 backend。
 backend_ips = []
 
 dial_timeout = "5s"
@@ -32,5 +41,47 @@ fake_online = 5
 fake_max_extra = 1
 # 可选 64×64 PNG 路径，不超过 20 KiB，相对于进程工作目录。
 favicon = ""
-debug = false
-log_connections = false
+
+# ---------------------------------------------------------------------------
+# 基岩版：NetherNet HTTP 信令转发 + 单端口 UDP 媒体中继
+# ---------------------------------------------------------------------------
+[bedrock]
+# TCP 信令监听地址（客户端填写的服务器端口）。
+listen = ":19132"
+# UDP 媒体监听地址；留空时与 listen 相同。
+media_listen = ""
+# 写进 answer 候选的代理地址，必须是客户端能访问的 IP 字面量。
+advertise = ["203.0.113.10"]
+# 通告的 UDP 端口；0 表示取 media_listen 的端口（端口映射时才需要设置）。
+advertise_port = 0
+# 设置后用 HTTPS 提供信令（证书需匹配玩家填写的域名）。
+tls_cert = ""
+tls_key = ""
+
+# 后端信令地址 host:port。
+backend = "play.example.net:19132"
+# 后端使用 HTTPS 信令时设为 true。
+backend_tls = false
+# 覆盖发往后端的 Host 头与 TLS SNI；留空使用 backend 的主机名。
+host = ""
+# 后端 IP 池：非空时信令拨号到最近一次探测成功的 IP，端口沿用 backend。
+backend_ips = []
+# 媒体发往何处：auto / candidate / signaling。
+#   candidate：后端 answer 里的 UDP 候选地址
+#   signaling：信令实际连到的 IP + 候选端口（配合 backend_ips 使用）
+#   auto：候选地址不可公网路由而信令 IP 可路由时用 signaling，否则用 candidate
+media_target = "auto"
+
+dial_timeout = "5s"
+# 一次 POST /v1/join 往返的总时限。
+signaling_timeout = "10s"
+# 返回 answer 后等待客户端第一个 STUN 包的时限。
+bind_timeout = "15s"
+# 会话双向无流量多久后回收。
+idle_timeout = "60s"
+scan_interval = "2s"
+scan_timeout = "1s"
+
+max_sessions = 1024
+# 非空时替换服务器卡片中的名称；留空则原样转发后端的 GET /v1/join。
+motd = ""

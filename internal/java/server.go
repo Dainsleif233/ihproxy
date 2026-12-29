@@ -74,16 +74,25 @@ func (s *Server) logf(format string, args ...any) {
 	}
 }
 
-func (s *Server) Serve() error {
+// Serve listens on the configured address and probes the backend IP pool
+// until ctx is done.
+func (s *Server) Serve(ctx context.Context) error {
 	ln, err := net.Listen("tcp", s.cfg.Listen)
 	if err != nil {
 		return err
 	}
-	return s.serveListener(ln)
+	s.pool.Start(ctx)
+	stop := context.AfterFunc(ctx, func() { _ = ln.Close() })
+	defer stop()
+	err = s.serveListener(ln)
+	if ctx.Err() != nil {
+		return nil
+	}
+	return err
 }
 
 func (s *Server) serveListener(ln net.Listener) error {
-	log.Printf("listening on %s, backend %s, handshake host %q", s.cfg.Listen, s.cfg.Backend, s.cfg.HandshakeHost)
+	log.Printf("java: listening on %s, backend %s, handshake host %q", s.cfg.Listen, s.cfg.Backend, s.cfg.HandshakeHost)
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
@@ -389,11 +398,6 @@ func relay(client, upstream net.Conn, drainTimeout time.Duration) error {
 	_ = client.Close()
 	_ = upstream.Close()
 	return errors.Join(first, second)
-}
-
-// StartScanner starts probing BackendIPs; it does nothing without an IP pool.
-func (s *Server) StartScanner() {
-	s.pool.Start(context.Background())
 }
 
 func jsonString(s string) string {

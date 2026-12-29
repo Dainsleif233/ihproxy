@@ -30,7 +30,7 @@ func TestServerRejectsUnusableStatusConfiguration(t *testing.T) {
 			if err := os.WriteFile(path, tc.data, 0600); err != nil {
 				t.Fatal(err)
 			}
-			cfg := defaultConfig()
+			cfg := DefaultConfig()
 			cfg.Favicon = path
 			if err := cfg.Normalize(); err != nil {
 				t.Fatal(err)
@@ -41,7 +41,7 @@ func TestServerRejectsUnusableStatusConfiguration(t *testing.T) {
 			}
 		})
 	}
-	cfg := defaultConfig()
+	cfg := DefaultConfig()
 	cfg.MOTD = strings.Repeat("x", 32767)
 	if err := cfg.Normalize(); err != nil {
 		t.Fatal(err)
@@ -52,7 +52,7 @@ func TestServerRejectsUnusableStatusConfiguration(t *testing.T) {
 }
 
 func TestStatusReservesSpaceForPlayerCountGrowth(t *testing.T) {
-	cfg := defaultConfig()
+	cfg := DefaultConfig()
 	if err := cfg.Normalize(); err != nil {
 		t.Fatal(err)
 	}

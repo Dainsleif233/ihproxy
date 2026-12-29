@@ -61,7 +61,7 @@ func BenchmarkRelay(b *testing.B) {
 			b.Run(fmt.Sprintf("buffer_kb=%d/nodelay=%t", buffer, noDelay), func(b *testing.B) {
 				client, front := tcpPair(b)
 				back, backend := tcpPair(b)
-				cfg := defaultConfig()
+				cfg := DefaultConfig()
 				cfg.BufferKB = buffer
 				cfg.NoDelay = noDelay
 				if err := cfg.Normalize(); err != nil {

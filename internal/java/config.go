@@ -1,21 +1,16 @@
 package java
 
 import (
-	"bytes"
-	"errors"
 	"fmt"
 	"net"
 	"net/netip"
-	"os"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
-
-	toml "github.com/pelletier/go-toml/v2"
 )
 
-// Config contains the flat, snake_case TOML configuration for ihproxy.
+// Config is the [java] section of the configuration.
 type Config struct {
 	Listen         string   `toml:"listen"`
 	Backend        string   `toml:"backend"`
@@ -43,8 +38,9 @@ type Config struct {
 	FakeMaxExtra int    `toml:"fake_max_extra"`
 	Favicon      string `toml:"favicon"`
 
-	Debug          bool `toml:"debug"`
-	LogConnections bool `toml:"log_connections"`
+	// Set from the global configuration, not from the [java] section.
+	Debug          bool `toml:"-"`
+	LogConnections bool `toml:"-"`
 
 	// Derived values, not serialized.
 	dialTimeout      time.Duration
@@ -60,7 +56,8 @@ type Config struct {
 	trustedProxies   []netip.Prefix
 }
 
-func defaultConfig() *Config {
+// DefaultConfig returns the [java] defaults.
+func DefaultConfig() *Config {
 	return &Config{
 		Listen:           ":25565",
 		Backend:          "mc.hypixel.net:25565",
@@ -79,32 +76,6 @@ func defaultConfig() *Config {
 		FakeOnline:       5,
 		FakeMaxExtra:     1,
 	}
-}
-
-func LoadConfig(path string) (*Config, error) {
-	cfg := defaultConfig()
-	if path == "" {
-		return cfg, nil
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	decoder := toml.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(cfg); err != nil {
-		var missing *toml.StrictMissingError
-		if errors.As(err, &missing) {
-			keys := make([]string, 0, len(missing.Errors))
-			for _, field := range missing.Errors {
-				line, col := field.Position()
-				keys = append(keys, fmt.Sprintf("%s (%d:%d)", strings.Join(field.Key(), "."), line, col))
-			}
-			return nil, fmt.Errorf("parse %s: unknown fields %s: %w", path, strings.Join(keys, ", "), err)
-		}
-		return nil, fmt.Errorf("parse %s: %w", path, err)
-	}
-	return cfg, nil
 }
 
 func parseDuration(name, value string) (time.Duration, error) {

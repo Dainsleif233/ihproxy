@@ -43,7 +43,7 @@ func readClientPacket(t *testing.T, r io.Reader) (int32, []byte) {
 }
 
 func testConfig(backend string) *Config {
-	cfg := defaultConfig()
+	cfg := DefaultConfig()
 	cfg.Listen = "127.0.0.1:0"
 	cfg.Backend = backend
 	cfg.HandshakeHost = "forced.example.net"
