@@ -144,7 +144,7 @@ func (s *Server) ServeListeners(ctx context.Context, ln net.Listener, media *net
 	mux.HandleFunc("GET /v1/join", s.handleStatus)
 	mux.HandleFunc("POST /v1/join/{id}", s.handleJoin)
 	srv := &http.Server{
-		Handler:           mux,
+		Handler:           s.accessLog(mux),
 		ReadHeaderTimeout: s.cfg.signalingTimeout,
 		ReadTimeout:       s.cfg.signalingTimeout,
 		WriteTimeout:      2 * s.cfg.signalingTimeout,
@@ -206,6 +206,33 @@ func (s *Server) newRequest(ctx context.Context, method, path string, body io.Re
 	}
 	req.Header.Set("User-Agent", "ihproxy")
 	return req, nil
+}
+
+// statusRecorder remembers the status code a handler wrote.
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (r *statusRecorder) WriteHeader(code int) {
+	r.status = code
+	r.ResponseWriter.WriteHeader(code)
+}
+
+// accessLog logs every signaling request with debug, and failed joins with
+// log_connections, so a client that never reaches the relay is told apart
+// from one the backend refused.
+func (s *Server) accessLog(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(rec, r)
+		failedJoin := r.Method == http.MethodPost && rec.status/100 != 2
+		if s.cfg.Debug || (s.cfg.LogConnections && failedJoin) {
+			log.Printf("bedrock: %s %s %s from %s host %q: %d in %v",
+				r.Proto, r.Method, r.URL.EscapedPath(), r.RemoteAddr, r.Host, rec.status, time.Since(start).Round(time.Millisecond))
+		}
+	})
 }
 
 // handleStatus forwards the capability check and server card, optionally
