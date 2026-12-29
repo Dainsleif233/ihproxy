@@ -194,3 +194,7 @@ internal/pool/      后端 IP 池探测
 configs/            示例配置
 docs/               分析文档
 ```
+
+## 许可证
+
+[GNU Affero General Public License v3.0](LICENSE)。
