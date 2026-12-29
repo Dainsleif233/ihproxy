@@ -2,6 +2,7 @@ package java
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -13,10 +14,11 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
+
+	"github.com/Dainsleif233/ihproxy/internal/pool"
 )
 
 // Server implements the same tunnel shape as ih-accel:
@@ -30,10 +32,7 @@ type Server struct {
 	favicon string // ready-to-use data: URI, empty when disabled
 
 	online atomic.Int64
-
-	ipMu      sync.RWMutex
-	currentIP string
-	scanRTT   atomic.Int64 // adaptive probe budget, nanoseconds
+	pool   *pool.Pool
 }
 
 func NewServer(cfg *Config) (*Server, error) {
@@ -60,10 +59,7 @@ func NewServer(cfg *Config) (*Server, error) {
 		}
 		s.favicon = "data:image/png;base64," + base64.StdEncoding.EncodeToString(data)
 	}
-	if len(cfg.BackendIPs) > 0 {
-		s.currentIP = cfg.BackendIPs[0]
-	}
-	s.scanRTT.Store(int64(cfg.scanTimeout))
+	s.pool = pool.New(cfg.BackendIPs, cfg.backendPort, cfg.scanInterval, cfg.scanTimeout, s.logf)
 	// Reserve the full decimal width of both changing player counts.
 	maxCount := int(^uint(0) >> 1)
 	if err := s.sendStatusCounts(io.Discard, maxCount, maxCount); err != nil {
@@ -291,11 +287,8 @@ func (s *Server) handleLogin(client net.Conn, hs *handshakeInfo) {
 }
 
 func (s *Server) upstreamAddr() string {
-	if len(s.cfg.BackendIPs) > 0 {
-		s.ipMu.RLock()
-		ip := s.currentIP
-		s.ipMu.RUnlock()
-		return net.JoinHostPort(ip, strconv.Itoa(int(s.cfg.backendPort)))
+	if s.pool.Enabled() {
+		return net.JoinHostPort(s.pool.Current(), strconv.Itoa(int(s.cfg.backendPort)))
 	}
 	return s.cfg.Backend
 }
@@ -398,51 +391,9 @@ func relay(client, upstream net.Conn, drainTimeout time.Duration) error {
 	return errors.Join(first, second)
 }
 
-// StartScanner runs the EveryCast-style probe loop: it walks BackendIPs in
-// round-robin, measures a TCP connect, keeps the last reachable IP as the
-// dial target, and adapts the shared probe budget with an asymmetric EWMA
-// (fast samples get 25% weight, slow ones 2.5%).
+// StartScanner starts probing BackendIPs; it does nothing without an IP pool.
 func (s *Server) StartScanner() {
-	if len(s.cfg.BackendIPs) == 0 {
-		return
-	}
-	go func() {
-		idx := 0
-		ticker := time.NewTicker(s.cfg.scanInterval)
-		defer ticker.Stop()
-		for ; ; <-ticker.C {
-			ip := s.cfg.BackendIPs[idx%len(s.cfg.BackendIPs)]
-			idx++
-			addr := net.JoinHostPort(ip, strconv.Itoa(int(s.cfg.backendPort)))
-			budget := time.Duration(s.scanRTT.Load())
-
-			start := time.Now()
-			conn, err := net.DialTimeout("tcp", addr, budget)
-			if err != nil {
-				s.logf("probe %s: %v", addr, err)
-				continue
-			}
-			rtt := time.Since(start)
-			_ = conn.Close()
-
-			t := budget.Nanoseconds()
-			var next int64
-			if rtt.Nanoseconds() < t {
-				next = (3*t + rtt.Nanoseconds()) / 4
-			} else {
-				next = (39*t + rtt.Nanoseconds()) / 40
-			}
-			if next < int64(time.Millisecond) {
-				next = int64(time.Millisecond)
-			}
-			s.scanRTT.Store(next)
-
-			s.ipMu.Lock()
-			s.currentIP = ip
-			s.ipMu.Unlock()
-			s.logf("probe %s: %v (budget %v)", addr, rtt, time.Duration(next))
-		}
-	}()
+	s.pool.Start(context.Background())
 }
 
 func jsonString(s string) string {
